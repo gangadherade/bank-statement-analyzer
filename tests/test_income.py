@@ -146,11 +146,7 @@ def test_marker_survives_a_rename(ws: Workspace) -> None:
     ledger = _ledger(ws)
     ledger.set_category(_id(ledger, "IRS TREAS"), "Not income › Tax Refund")
     ledger.set_category(_id(ledger, "CORNER BAKERY"), "Not income › Refund")
-    with ledger._db() as db, db:  # noqa: SLF001 - renaming arrives with ticket 07
-        db.execute(
-            "UPDATE categories SET name = 'Not counted'"
-            " WHERE name = 'Not income' AND parent_id IS NULL"
-        )
+    ledger.rename_category("Not income", "Not counted")
 
     view = ledger.income_vs_expense(ALL_TIME)
 

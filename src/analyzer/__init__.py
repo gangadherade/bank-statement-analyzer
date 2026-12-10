@@ -2,10 +2,11 @@
 
 from .config import Account, Config, ConfigError, load_config
 from .dates import DateRange, preset_range
-from .ledger import ImportReport, Ledger, SkippedFile
+from .ledger import CategoryUsage, ImportReport, Ledger, SkippedFile
 
 __all__ = [
     "Account",
+    "CategoryUsage",
     "Config",
     "ConfigError",
     "DateRange",

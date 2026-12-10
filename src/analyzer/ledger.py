@@ -100,6 +100,7 @@ TRANSACTION_COLUMNS = ["date", "account", "merchant", "category", "description",
 TOP_MERCHANT_COLUMNS = ["rank", "merchant", "transactions", "spend"]
 INCOME_VS_EXPENSE_COLUMNS = ["month", "income", "expense", "net"]
 TOTAL_ROW = "Total"
+RULE_COLUMNS = ["pattern", "category", "source"]
 
 _CATEGORY_PATH_SQL = (
     "CASE WHEN c.id IS NULL THEN ?"
@@ -159,6 +160,35 @@ def _range_sql(date_range: DateRange | None) -> tuple[str, list[str]]:
         conditions.append("t.date <= ?")
         params.append(date_range.end.isoformat())
     return " AND ".join(conditions), params
+
+
+def _category_name(name: str) -> str:
+    """A category name, trimmed. Raises `ValueError` if it is empty or holds
+    the `›` that separates a group from its subcategory in a path."""
+    name = " ".join(name.split())
+    if not name:
+        raise ValueError("A category name can't be empty")
+    if SEPARATOR.strip() in name:
+        raise ValueError(f"A category name can't contain {SEPARATOR.strip()!r}")
+    return name
+
+
+def _rule_pattern(pattern: str) -> str:
+    """A rule pattern as stored: upper case, single spaces, like the cleaned-up
+    merchant names it is matched against. Raises `ValueError` if empty."""
+    pattern = " ".join(pattern.upper().split())
+    if not pattern:
+        raise ValueError("A rule pattern can't be empty")
+    return pattern
+
+
+@dataclass(frozen=True)
+class CategoryUsage:
+    """What deleting a category affects. Counts include its subcategories'."""
+
+    subcategories: int
+    transactions: int  # moved to Uncategorized
+    rules: int  # deleted
 
 
 @dataclass(frozen=True)
@@ -549,6 +579,167 @@ class Ledger:
         if row is None:
             raise ValueError(f"Unknown category {path!r}")
         return int(row[0])
+
+    # ---- settings: categories -----------------------------------------------
+    # Categories are named by their path, as in `categories()` and
+    # `set_category`. None of these re-run rules over stored transactions:
+    # past transactions keep their category, except that deleting a category
+    # moves its transactions to Uncategorized.
+
+    def add_category(self, name: str, group: str | None = None) -> str:
+        """Add a top-level group, or with `group` a subcategory under that
+        existing group, and return its path. Raises `ValueError` for an
+        unusable or duplicate name or an unknown group."""
+        name = _category_name(name)
+        with self._db() as db, db:
+            parent_id = None
+            if group is not None:
+                if SEPARATOR.strip() in group:
+                    raise ValueError(
+                        f"{group!r} is a subcategory; subcategories can only go under a group"
+                    )
+                parent_id = self._category_id(db, group)
+            self._check_name_free(db, parent_id, name)
+            db.execute(
+                "INSERT INTO categories (parent_id, name) VALUES (?, ?)", (parent_id, name)
+            )
+        return category_path(group, name) if group is not None else name
+
+    def rename_category(self, path: str, new_name: str) -> str:
+        """Rename a group or subcategory, keeping it where it is, and return its
+        new path. Its transactions and rules stay with it, so they simply show
+        the new path. Raises `ValueError` for an unknown category or an
+        unusable or duplicate name."""
+        new_name = _category_name(new_name)
+        with self._db() as db, db:
+            category_id = self._category_id(db, path)
+            (parent_id,) = db.execute(
+                "SELECT parent_id FROM categories WHERE id = ?", (category_id,)
+            ).fetchone()
+            self._check_name_free(db, parent_id, new_name, exclude_id=category_id)
+            db.execute("UPDATE categories SET name = ? WHERE id = ?", (new_name, category_id))
+        group, _, name = path.partition(SEPARATOR)
+        return category_path(group, new_name) if name else new_name
+
+    def category_usage(self, path: str) -> CategoryUsage:
+        """What deleting this category would affect (see `delete_category`).
+        Raises `ValueError` for an unknown category."""
+        with self._db() as db:
+            return self._category_usage(db, self._category_ids(db, path))
+
+    def delete_category(self, path: str) -> CategoryUsage:
+        """Delete a category; a group goes with all its subcategories. Never
+        blocked by use: their transactions move to Uncategorized (and into the
+        review queue) and every rule pointing to them, starter or learned, is
+        deleted. Returns what was affected. Raises `ValueError` for an unknown
+        category."""
+        with self._db() as db, db:
+            ids = self._category_ids(db, path)
+            usage = self._category_usage(db, ids)
+            marks = ", ".join("?" for _ in ids)
+            db.execute(
+                f"UPDATE transactions SET category_id = NULL WHERE category_id IN ({marks})", ids
+            )
+            db.execute(f"DELETE FROM rules WHERE category_id IN ({marks})", ids)
+            # Subcategories first: they reference the group.
+            db.executemany("DELETE FROM categories WHERE id = ?", [(i,) for i in reversed(ids)])
+        return usage
+
+    @staticmethod
+    def _category_ids(db: sqlite3.Connection, path: str) -> list[int]:
+        """The category's id followed by its subcategories' ids."""
+        category_id = Ledger._category_id(db, path)
+        children = db.execute(
+            "SELECT id FROM categories WHERE parent_id = ? ORDER BY id", (category_id,)
+        ).fetchall()
+        return [category_id, *(int(c) for (c,) in children)]
+
+    @staticmethod
+    def _category_usage(db: sqlite3.Connection, ids: list[int]) -> CategoryUsage:
+        marks = ", ".join("?" for _ in ids)
+        (transactions,) = db.execute(
+            f"SELECT COUNT(*) FROM transactions WHERE category_id IN ({marks})", ids
+        ).fetchone()
+        (rules,) = db.execute(
+            f"SELECT COUNT(*) FROM rules WHERE category_id IN ({marks})", ids
+        ).fetchone()
+        return CategoryUsage(len(ids) - 1, int(transactions), int(rules))
+
+    @staticmethod
+    def _check_name_free(
+        db: sqlite3.Connection, parent_id: int | None, name: str, exclude_id: int | None = None
+    ) -> None:
+        """Names are unique among siblings, ignoring case, so `food` can't sit
+        next to `Food`. No group may be called Uncategorized, which already
+        means "no category"."""
+        if parent_id is None and name.casefold() == UNCATEGORIZED.casefold():
+            raise ValueError(f"{UNCATEGORIZED!r} is reserved for transactions with no category")
+        clash = db.execute(
+            "SELECT name FROM categories WHERE parent_id IS ? AND lower(name) = lower(?)"
+            " AND id IS NOT ?",
+            (parent_id, name, exclude_id),
+        ).fetchone()
+        if clash is not None:
+            where = "a group" if parent_id is None else "a subcategory in that group"
+            raise ValueError(f"There is already {where} called {clash[0]!r}")
+
+    # ---- settings: rules ----------------------------------------------------
+
+    def rules(self) -> pd.DataFrame:
+        """Every rule: pattern, category path, and source (`starter` or
+        `learned`). Learned rules first, then by pattern. The index, named
+        `id`, is each rule's id, for `update_rule` and `delete_rule`."""
+        with self._db() as db:
+            rows = db.execute(
+                f"SELECT r.id, r.pattern, {_CATEGORY_PATH_SQL}, r.source FROM rules r"
+                " JOIN categories c ON c.id = r.category_id"
+                " LEFT JOIN categories p ON p.id = c.parent_id"
+                " ORDER BY r.source = 'starter', r.pattern, r.id",
+                (UNCATEGORIZED,),
+            ).fetchall()
+        return pd.DataFrame(
+            [row[1:] for row in rows],
+            columns=RULE_COLUMNS,
+            index=pd.Index([row[0] for row in rows], name="id", dtype="int64"),
+        )
+
+    def update_rule(
+        self, rule_id: int, pattern: str | None = None, category: str | None = None
+    ) -> None:
+        """Change a rule's pattern and/or category (a path from `categories()`).
+        The rule keeps its source, and so how it matches: a starter rule still
+        matches whole words, a learned rule the exact merchant. It applies to
+        future imports only. Raises `ValueError` for an unknown rule or
+        category, an empty pattern, or a pattern another rule of the same
+        source already has."""
+        with self._db() as db, db:
+            row = db.execute(
+                "SELECT pattern, source FROM rules WHERE id = ?", (rule_id,)
+            ).fetchone()
+            if row is None:
+                raise ValueError(f"No rule with id {rule_id}")
+            old_pattern, source = row
+            if pattern is not None:
+                pattern = _rule_pattern(pattern)
+                if pattern != old_pattern and db.execute(
+                    "SELECT 1 FROM rules WHERE source = ? AND pattern = ? AND id != ?",
+                    (source, pattern, rule_id),
+                ).fetchone():
+                    raise ValueError(f"There is already a {source} rule for {pattern!r}")
+                db.execute("UPDATE rules SET pattern = ? WHERE id = ?", (pattern, rule_id))
+            if category is not None:
+                db.execute(
+                    "UPDATE rules SET category_id = ? WHERE id = ?",
+                    (self._category_id(db, category), rule_id),
+                )
+
+    def delete_rule(self, rule_id: int) -> None:
+        """Delete a rule. Future imports no longer use it; transactions it
+        already categorized keep their category. Raises `ValueError` for an
+        unknown rule."""
+        with self._db() as db, db:
+            if db.execute("DELETE FROM rules WHERE id = ?", (rule_id,)).rowcount == 0:
+                raise ValueError(f"No rule with id {rule_id}")
 
     # ---- export -------------------------------------------------------------
 
