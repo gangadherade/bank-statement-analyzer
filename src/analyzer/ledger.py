@@ -6,6 +6,7 @@ import datetime as dt
 import hashlib
 import io
 import sqlite3
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
@@ -58,6 +59,7 @@ class ImportReport:
     files_imported: list[str] = field(default_factory=list)
     files_skipped: list[SkippedFile] = field(default_factory=list)
     transactions_added: int = 0
+    duplicates_dropped: int = 0  # already in the ledger from an overlapping statement
     warnings: list[str] = field(default_factory=list)
 
 
@@ -155,12 +157,40 @@ class Ledger:
                 warn=True,
             )
             return
-        rows = parsed.rows
+        rows, dropped = self._drop_duplicates(db, account, parsed.rows)
 
         self._store(db, account, rel, sha, rows)
         known.add(sha)
         report.files_imported.append(rel)
         report.transactions_added += len(rows)
+        report.duplicates_dropped += dropped
+
+    @staticmethod
+    def _drop_duplicates(
+        db: sqlite3.Connection, account: Account, rows: list[ParsedRow]
+    ) -> tuple[list[ParsedRow], int]:
+        """Drop rows already in the ledger from an overlapping statement, matched
+        on account, date, amount and description. Matching counts copies: a file
+        with two identical coffees, overlapping a file with one, adds one more,
+        so real repeat purchases within a statement are kept."""
+        if not rows:
+            return rows, 0
+        dates = sorted({r.date.isoformat() for r in rows})
+        stored = Counter(
+            db.execute(
+                "SELECT date, amount_cents, description FROM transactions"
+                " WHERE account = ? AND date BETWEEN ? AND ?",
+                (account.subfolder, dates[0], dates[-1]),
+            ).fetchall()
+        )
+        kept: list[ParsedRow] = []
+        for row in rows:
+            key = (row.date.isoformat(), row.amount_cents, row.description)
+            if stored[key] > 0:
+                stored[key] -= 1
+            else:
+                kept.append(row)
+        return kept, len(rows) - len(kept)
 
     @staticmethod
     def _store(

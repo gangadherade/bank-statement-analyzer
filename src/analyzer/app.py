@@ -34,10 +34,15 @@ if st.button("Re-scan statements", type="primary"):
 report: ImportReport | None = st.session_state.get("report")
 if report is not None:
     st.subheader("Import summary")
-    c1, c2, c3 = st.columns(3)
+    c1, c2, c3, c4 = st.columns(4)
     c1.metric("Files imported", len(report.files_imported))
     c2.metric("Files skipped", len(report.files_skipped))
     c3.metric("Transactions added", report.transactions_added)
+    c4.metric(
+        "Duplicates dropped",
+        report.duplicates_dropped,
+        help="Already imported from an overlapping statement for the same account",
+    )
     for warning in report.warnings:
         st.warning(warning)
     if report.files_imported or report.files_skipped:
