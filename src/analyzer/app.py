@@ -14,7 +14,7 @@ import pandas as pd
 import streamlit as st
 
 from analyzer import ConfigError, DateRange, ImportReport, Ledger, load_config, preset_range
-from analyzer import settings_page
+from analyzer import settings_page, subscriptions_page
 from analyzer.categorize import UNCATEGORIZED
 from analyzer.dates import CUSTOM, DEFAULT_PRESET, PRESETS
 
@@ -130,11 +130,20 @@ def show_table(view: pd.DataFrame, file_stem: str, editable: bool = False) -> No
 
 date_range = date_range_picker()
 uncategorized = ledger.uncategorized_count(date_range)
-spend_tab, merchants_tab, income_tab, transactions_tab, queue_tab, settings_tab = st.tabs(
+(
+    spend_tab,
+    merchants_tab,
+    income_tab,
+    subscriptions_tab,
+    transactions_tab,
+    queue_tab,
+    settings_tab,
+) = st.tabs(
     [
         "Spend by category",
         "Top merchants",
         "Income vs expense",
+        "Subscriptions",
         "Transactions",
         f"Review queue ({uncategorized})",
         "Settings",
@@ -160,6 +169,8 @@ with income_tab:
     m2.metric("Expense", f"{totals['expense']:,.2f}")
     m3.metric("Net", f"{totals['net']:,.2f}")
     show_table(income_vs_expense, "income-vs-expense")
+with subscriptions_tab:
+    subscriptions_page.render(ledger, date_range, show_table)
 with transactions_tab:
     show_table(ledger.transactions(date_range), "transactions", editable=True)
 with queue_tab:
