@@ -33,6 +33,7 @@ from .parsers import (
     UnrecognizedFormat,
     parse_file,
 )
+from .subscriptions import Charge, Subscription, detect
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
@@ -76,6 +77,12 @@ CREATE TABLE IF NOT EXISTS rules (
 -- One learned rule per merchant: a new correction replaces the old rule.
 CREATE UNIQUE INDEX IF NOT EXISTS rules_learned_pattern
     ON rules(pattern) WHERE source = 'learned';
+-- Merchants the owner says aren't subscriptions (ticket 12). Never touched by
+-- a re-scan, so a dismissal is remembered.
+CREATE TABLE IF NOT EXISTS dismissed_subscriptions (
+    merchant     TEXT PRIMARY KEY,  -- cleaned-up name, as in transactions.merchant
+    dismissed_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -101,6 +108,15 @@ TOP_MERCHANT_COLUMNS = ["rank", "merchant", "transactions", "spend"]
 INCOME_VS_EXPENSE_COLUMNS = ["month", "income", "expense", "net"]
 TOTAL_ROW = "Total"
 RULE_COLUMNS = ["pattern", "category", "source"]
+SUBSCRIPTION_COLUMNS = [
+    "merchant",
+    "cadence",
+    "charges",
+    "last charge",
+    "latest amount",
+    "next expected",
+    "annualized cost",
+]
 
 _CATEGORY_PATH_SQL = (
     "CASE WHEN c.id IS NULL THEN ?"
@@ -160,6 +176,17 @@ def _range_sql(date_range: DateRange | None) -> tuple[str, list[str]]:
         conditions.append("t.date <= ?")
         params.append(date_range.end.isoformat())
     return " AND ".join(conditions), params
+
+
+def _has_charge_in(subscription: Subscription, date_range: DateRange | None) -> bool:
+    """Whether any charge of the subscription's series falls in `date_range`."""
+    if date_range is None:
+        return True
+    return any(
+        (date_range.start is None or date_range.start <= c.date)
+        and (date_range.end is None or c.date <= date_range.end)
+        for c in subscription.charges
+    )
 
 
 def _category_name(name: str) -> str:
@@ -740,6 +767,74 @@ class Ledger:
         with self._db() as db, db:
             if db.execute("DELETE FROM rules WHERE id = ?", (rule_id,)).rowcount == 0:
                 raise ValueError(f"No rule with id {rule_id}")
+
+    # ---- subscriptions ------------------------------------------------------
+
+    def subscriptions(self, date_range: DateRange | None = None) -> pd.DataFrame:
+        """Recurring subscriptions (see `analyzer.subscriptions`), except
+        dismissed merchants. Detection always looks at all history, so a short
+        range such as This month can still show a monthly subscription; a
+        subscription is shown if its series has a charge in `date_range`
+        (default all). Columns: merchant, cadence, charges (in the series),
+        last charge (date), latest amount, next expected (date), annualized
+        cost, in dollars. Largest annualized cost first, then by merchant."""
+        dismissed = set(self.dismissed_subscriptions())
+        found = [
+            s
+            for s in self._detect_subscriptions()
+            if s.merchant not in dismissed and _has_charge_in(s, date_range)
+        ]
+        found.sort(key=lambda s: (-s.annual_cents, s.merchant.casefold()))
+        return pd.DataFrame(
+            [
+                (
+                    s.merchant,
+                    s.cadence.name,
+                    len(s.charges),
+                    s.latest.date,
+                    s.latest.cents / 100,
+                    s.next_date,
+                    s.annual_cents / 100,
+                )
+                for s in found
+            ],
+            columns=SUBSCRIPTION_COLUMNS,
+        )
+
+    def _detect_subscriptions(self) -> list[Subscription]:
+        """Every merchant's subscription, over all history. Charges are the
+        spend transactions (`_SPEND_SQL`) with money going out, so Transfer,
+        "Not income" and card credits never count."""
+        charges: dict[str, list[Charge]] = {}
+        for date, _, merchant, spend in self._spend_rows(None):
+            if spend > 0:
+                charges.setdefault(merchant, []).append(Charge(date, spend))
+        found = (detect(merchant, items) for merchant, items in charges.items())
+        return [s for s in found if s is not None]
+
+    def dismissed_subscriptions(self) -> list[str]:
+        """Dismissed merchants, in alphabetical order."""
+        with self._db() as db:
+            rows = db.execute("SELECT merchant FROM dismissed_subscriptions").fetchall()
+        return sorted((m for (m,) in rows), key=str.casefold)
+
+    def dismiss_subscription(self, merchant: str) -> None:
+        """Stop showing `merchant` in `subscriptions()`, for good: the
+        dismissal is kept across re-scans until `restore_subscription`."""
+        with self._db() as db, db:
+            db.execute(
+                "INSERT INTO dismissed_subscriptions (merchant, dismissed_at) VALUES (?, ?)"
+                " ON CONFLICT(merchant) DO NOTHING",
+                (merchant, dt.datetime.now().isoformat(timespec="seconds")),
+            )
+
+    def restore_subscription(self, merchant: str) -> None:
+        """Undo `dismiss_subscription`. Raises `ValueError` if `merchant`
+        isn't dismissed."""
+        with self._db() as db, db:
+            cur = db.execute("DELETE FROM dismissed_subscriptions WHERE merchant = ?", (merchant,))
+            if cur.rowcount == 0:
+                raise ValueError(f"{merchant} isn't dismissed")
 
     # ---- export -------------------------------------------------------------
 
