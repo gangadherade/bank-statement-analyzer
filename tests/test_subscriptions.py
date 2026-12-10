@@ -53,8 +53,8 @@ def test_monthly_subscription(ws: Workspace) -> None:
                        D(2025, 10, 5), D(2025, 11, 5), D(2025, 12, 6), D(2026, 1, 5)))
     view = _scan(ws).subscriptions()
     assert list(view.columns) == SUBSCRIPTION_COLUMNS
-    assert _row(view, "NETFLIX.COM") == {
-        "merchant": "NETFLIX.COM",
+    assert _row(view, "NETFLIX") == {
+        "merchant": "NETFLIX",
         "cadence": "monthly",
         "charges": 4,
         "last charge": D(2026, 1, 5),
@@ -238,7 +238,7 @@ def test_charges_from_different_accounts_join_one_series(ws: Workspace) -> None:
         boa_checking_csv([("11/05/2025", "NETFLIX.COM", "-15.49")]),
     )
     _card(ws, _monthly("NETFLIX.COM", "15.49", D(2025, 12, 5), D(2026, 1, 5)))
-    assert _row(_scan(ws).subscriptions(), "NETFLIX.COM")["charges"] == 3
+    assert _row(_scan(ws).subscriptions(), "NETFLIX")["charges"] == 3
 
 
 # ---- computed columns -------------------------------------------------------------
@@ -289,10 +289,10 @@ def test_detection_uses_all_history_and_the_range_picks_what_is_shown(ws: Worksp
     )
     ledger = _scan(ws)
     this_month = DateRange(D(2026, 1, 1), D(2026, 1, 15))  # one Netflix charge
-    assert list(ledger.subscriptions(this_month)["merchant"]) == ["NETFLIX.COM"]
-    assert _row(ledger.subscriptions(this_month), "NETFLIX.COM")["charges"] == 4
+    assert list(ledger.subscriptions(this_month)["merchant"]) == ["NETFLIX"]
+    assert _row(ledger.subscriptions(this_month), "NETFLIX")["charges"] == 4
     assert set(ledger.subscriptions(DateRange(D(2025, 1, 1), D(2025, 12, 31)))["merchant"]) == {
-        "NETFLIX.COM",
+        "NETFLIX",
         "OLD GYM",
     }
     assert ledger.subscriptions(DateRange(D(2025, 6, 1), D(2025, 9, 30))).empty
@@ -311,13 +311,13 @@ def test_dismissal_hides_a_merchant_and_survives_a_rescan(ws: Workspace) -> None
     ledger = _scan(ws)
     ledger.dismiss_subscription("GROCER")
     ledger.dismiss_subscription("GROCER")  # twice is harmless
-    assert list(ledger.subscriptions()["merchant"]) == ["NETFLIX.COM"]
+    assert list(ledger.subscriptions()["merchant"]) == ["NETFLIX"]
     assert ledger.dismissed_subscriptions() == ["GROCER"]
 
     # A new statement with another grocer charge, re-scanned by a fresh Ledger.
     _card(ws, _monthly("GROCER", "50.00", D(2026, 1, 7)), name="card-2.csv")
     again = _scan(ws)
-    assert list(again.subscriptions()["merchant"]) == ["NETFLIX.COM"]
+    assert list(again.subscriptions()["merchant"]) == ["NETFLIX"]
     assert again.dismissed_subscriptions() == ["GROCER"]
 
     again.restore_subscription("GROCER")
@@ -340,7 +340,7 @@ def test_downloads_match_the_view(ws: Workspace) -> None:
     from_xlsx = pd.read_excel(io.BytesIO(Ledger.to_xlsx(view)))
     for exported in (from_csv, from_xlsx):
         assert list(exported.columns) == SUBSCRIPTION_COLUMNS
-        assert list(exported["merchant"]) == ["NETFLIX.COM"]
+        assert list(exported["merchant"]) == ["NETFLIX"]
         assert list(exported["annualized cost"]) == pytest.approx([15.49 * 12])
 
 

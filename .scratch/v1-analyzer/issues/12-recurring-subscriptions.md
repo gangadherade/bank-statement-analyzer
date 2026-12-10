@@ -35,3 +35,8 @@
   - A missed month (gap over 35 days) ends a series; the charges after it need 3 of their own.
   - Two subscriptions at one merchant (for example two app subscriptions at different prices) show as one, the most recent. Dismissal is by merchant, so it hides both.
   - Bills paid on a schedule (loan, insurance, utilities) are detected like subscriptions; the owner can dismiss them.
+
+**2026-12-09 (agent), follow-up:** The owner's Netflix charges appeared under two cleaned-up names, so their monthly series broke. The merchant clean-up now gives a merchant written several ways one name: web addresses become plain names (`NETFLIX.COM`, `WWW.MYUHC.COM`, `WWW COSTCO COM`), and a word repeated straight after itself is dropped (`NETFLIX NETFLIX`).
+- Rule patterns go through the same step when matching, so starter and learned rules saved under the old spellings (`ZOOM.COM`, a learned `AMAZON.COM`) still match.
+- Stored merchant names are re-cleaned once when the clean-up version changes (`categorize.CLEANUP_VERSION`, recorded in `meta`). Categories are untouched, and dismissed subscriptions follow their merchant to the new name.
+- On real data, Netflix is now one monthly series, and uncategorized went from 616 to 614.

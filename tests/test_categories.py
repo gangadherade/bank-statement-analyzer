@@ -19,7 +19,13 @@ from conftest import Workspace, boa_business_card_csv, boa_card_csv, boa_checkin
         ("STARBUCKS #1234 SEATTLE", "STARBUCKS"),
         ("STARBUCKS #1234 SEATTLE WA", "STARBUCKS"),
         ("AMAZON MKTPL*GH4IJ5KL6", "AMAZON MKTPL"),
-        ("Amazon.com*MN7OP8QR9", "AMAZON.COM"),
+        ("Amazon.com*MN7OP8QR9", "AMAZON"),
+        ("NETFLIX.COM NETFLIX.COM CA", "NETFLIX"),
+        ("Netflix.com netflix.com CA", "NETFLIX"),
+        ("Netflix 1 8445052993 CA", "NETFLIX"),
+        ("WWW.MYUHC.COM", "MYUHC"),
+        ("WWW COSTCO COM", "COSTCO"),
+        ("APPLE.COM/BILL", "APPLE.COM/BILL"),
         ("AMAZON PRIME*AB1CD2EF3 Amzn.com/billWA", "AMAZON PRIME"),
         ("TST* SUSHI ON MAIN ANYTOWN NC", "SUSHI ON MAIN ANYTOWN"),
         ("TST*CORNER CUSTARD 1003 MAIN Anytown NC", "CORNER CUSTARD"),
@@ -183,6 +189,6 @@ def test_database_from_before_categories_is_upgraded_and_categorized(ws: Workspa
     ledger = ws.ledger()
 
     txns = ledger.transactions()
-    assert list(txns["merchant"]) == ["CORNER BAKERY", "NETFLIX.COM NETFLIX.COM"]
+    assert list(txns["merchant"]) == ["CORNER BAKERY", "NETFLIX"]
     assert list(txns["category"]) == ["Uncategorized", "Subscriptions"]
     assert ledger.uncategorized_count() == 1

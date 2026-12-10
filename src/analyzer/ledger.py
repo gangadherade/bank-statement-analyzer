@@ -15,10 +15,12 @@ from pathlib import Path
 import pandas as pd
 
 from .categorize import (
+    CLEANUP_VERSION,
     SEPARATOR,
     STARTER_PATH,
     UNCATEGORIZED,
     Rule,
+    canonical,
     category_path,
     clean_merchant,
     load_starter,
@@ -243,6 +245,7 @@ class Ledger:
         with self._db() as db, db:
             self._create_or_upgrade(db)
             self._seed_starter_once(db, Path(starter_path))
+            self._reclean_merchants(db)
             db.executemany(
                 "INSERT INTO accounts (subfolder, name, bank, type) VALUES (?, ?, ?, ?)"
                 " ON CONFLICT(subfolder) DO UPDATE SET"
@@ -869,6 +872,35 @@ class Ledger:
                 (NOT_INCOME_GROUP,),
             )
         db.executescript(SCHEMA)
+
+    @staticmethod
+    def _reclean_merchants(db: sqlite3.Connection) -> None:
+        """When the merchant clean-up has changed since this database was last
+        opened, clean every stored description again. Only the merchant name
+        changes; categories are never touched. Dismissed subscriptions follow
+        their merchant to its new name."""
+        row = db.execute("SELECT value FROM meta WHERE key = 'merchant_cleanup'").fetchone()
+        if row is not None and int(row[0]) >= CLEANUP_VERSION:
+            return
+        updates = [
+            (clean_merchant(description), txn_id)
+            for txn_id, description in db.execute("SELECT id, description FROM transactions")
+        ]
+        db.executemany("UPDATE transactions SET merchant = ? WHERE id = ?", updates)
+        for (merchant,) in db.execute("SELECT merchant FROM dismissed_subscriptions").fetchall():
+            new = canonical(merchant)
+            if new != merchant:
+                db.execute(
+                    "INSERT OR IGNORE INTO dismissed_subscriptions (merchant, dismissed_at)"
+                    " SELECT ?, dismissed_at FROM dismissed_subscriptions WHERE merchant = ?",
+                    (new, merchant),
+                )
+                db.execute("DELETE FROM dismissed_subscriptions WHERE merchant = ?", (merchant,))
+        db.execute(
+            "INSERT INTO meta (key, value) VALUES ('merchant_cleanup', ?)"
+            " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (str(CLEANUP_VERSION),),
+        )
 
     @staticmethod
     def _seed_starter_once(db: sqlite3.Connection, path: Path) -> None:

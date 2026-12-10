@@ -42,8 +42,30 @@ def clean_merchant(description: str) -> str:
             break
     if len(words) > 1 and words[-1] in _US_STATES:
         words = words[:-1]
-    cleaned = " ".join(words).strip(" -,.")
+    cleaned = canonical(" ".join(words).strip(" -,."))
     return cleaned or " ".join(description.upper().split())
+
+
+# Bump when `clean_merchant` changes, so `Ledger` re-cleans stored merchant names.
+CLEANUP_VERSION = 2
+
+
+def canonical(name: str) -> str:
+    """One spelling for a merchant written several ways: web addresses become
+    plain names (`NETFLIX.COM`, `WWW.MYUHC.COM`, `WWW COSTCO COM`) and a word
+    repeated straight after itself is dropped (`NETFLIX NETFLIX`). Applied to
+    cleaned-up names and to rule patterns alike, so rules saved before this
+    clean-up still match."""
+    words: list[str] = []
+    for word in name.split():
+        if word.startswith("WWW.") and len(word) > 4:
+            word = word[4:]
+        if word.endswith(".COM") and len(word) > 4:
+            word = word[:-4]
+        if word in ("WWW", "COM") or (words and words[-1] == word):
+            continue
+        words.append(word)
+    return " ".join(words) or name
 
 
 @dataclass(frozen=True)
@@ -98,7 +120,7 @@ def match(merchant: str, rules: list[Rule]) -> int | None:
     (longest) starter rule that matches. Rules must be given in priority order
     for ties."""
     for rule in rules:
-        if rule.learned and rule.pattern == merchant:
+        if rule.learned and canonical(rule.pattern) == merchant:
             return rule.category_id
     best: Rule | None = None
     for rule in rules:
@@ -112,4 +134,5 @@ def match(merchant: str, rules: list[Rule]) -> int | None:
 
 
 def _matches(pattern: str, merchant: str) -> bool:
+    pattern = canonical(pattern)
     return re.search(rf"(?<![A-Z0-9]){re.escape(pattern)}(?![A-Z0-9])", merchant) is not None
