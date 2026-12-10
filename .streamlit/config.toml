@@ -1,0 +1,8 @@
+# Local only: bind to localhost and send no usage stats anywhere.
+[server]
+address = "localhost"
+headless = true
+
+[browser]
+serverAddress = "localhost"
+gatherUsageStats = false

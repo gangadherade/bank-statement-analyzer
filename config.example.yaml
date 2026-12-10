@@ -1,0 +1,10 @@
+# Copy to config.yaml and edit. config.yaml is git-ignored.
+statements_dir: ~/Documents/Statements
+
+# One entry per subfolder of statements_dir.
+# bank: boa | citi    type: checking | credit_card
+accounts:
+  boa-checking-personal:
+    name: BoA Checking (personal)
+    bank: boa
+    type: checking
