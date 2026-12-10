@@ -146,8 +146,9 @@ def test_checking_deposits_are_not_spend(ws: Workspace) -> None:
     view = ledger.spend_by_category(preset_range("All time", TODAY))
 
     # Payroll deposits (Uncategorized) don't offset Uncategorized spend: only
-    # the bakery and the card payoff (both sides, until ticket 10) are in it.
-    assert _by_category(view)["Uncategorized"] == 12.0 + 300.0 - 300.0
+    # the bakery is in it. The card payoff is a detected transfer, so neither
+    # side is.
+    assert _by_category(view)["Uncategorized"] == 12.0
 
 
 def test_all_time_spans_the_months_with_data(ws: Workspace) -> None:
@@ -201,17 +202,16 @@ def test_top_merchants_are_ranked_by_spend_in_the_range(ws: Workspace) -> None:
     view = ledger.top_merchants(preset_range("Last 12 months", TODAY))
 
     assert list(view.columns) == ["rank", "merchant", "transactions", "spend"]
+    # The card payoff and its payment credit are a detected transfer: not listed.
     assert list(view["merchant"]) == [
-        "ONLINE BANKING PAYMENT TO CRD",  # until ticket 10 detects payoffs
         "WHOLEFDS SEA",
         "SHELL OIL",
         "CORNER BAKERY",
         "STARBUCKS",
         "FOOT LOCKER",
-        "PAYMENT",
     ]
-    assert list(view["spend"]) == [300.0, 140.0, 40.0, 12.0, 11.0, 0.0, -300.0]
-    assert list(view["rank"]) == [1, 2, 3, 4, 5, 6, 7]
+    assert list(view["spend"]) == [140.0, 40.0, 12.0, 11.0, 0.0]
+    assert list(view["rank"]) == [1, 2, 3, 4, 5]
     assert view.set_index("merchant").loc["STARBUCKS", "transactions"] == 2
 
 

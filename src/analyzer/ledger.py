@@ -36,6 +36,7 @@ from .parsers import (
     parse_file,
 )
 from .subscriptions import Charge, Subscription, detect
+from .transfers import KIND_LABELS, Candidate, find_pairs
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
@@ -89,6 +90,17 @@ CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+-- Detected transfers (ticket 10): a money-out and a money-in transaction that
+-- are one transfer, so neither counts as spend or income. The UNIQUE columns
+-- keep each transaction in at most one pair (a transaction can only be on
+-- one side, by its sign). Pairs are found once and never recomputed.
+CREATE TABLE IF NOT EXISTS transfer_pairs (
+    id       INTEGER PRIMARY KEY,
+    kind     TEXT NOT NULL CHECK (kind IN ('payoff', 'own_account')),
+    out_id   INTEGER NOT NULL UNIQUE REFERENCES transactions(id),
+    in_id    INTEGER NOT NULL UNIQUE REFERENCES transactions(id),
+    found_at TEXT NOT NULL
+);
 """
 
 # Columns a database from before categories (tickets 01-04) is missing.
@@ -109,6 +121,17 @@ TRANSACTION_COLUMNS = ["date", "account", "merchant", "category", "description",
 TOP_MERCHANT_COLUMNS = ["rank", "merchant", "transactions", "spend"]
 INCOME_VS_EXPENSE_COLUMNS = ["month", "income", "expense", "net"]
 TOTAL_ROW = "Total"
+TRANSFER_COLUMNS = [
+    "kind",
+    "amount",
+    "out date",
+    "out account",
+    "out description",
+    "in date",
+    "in account",
+    "in description",
+    "days apart",
+]
 RULE_COLUMNS = ["pattern", "category", "source"]
 SUBSCRIPTION_COLUMNS = [
     "merchant",
@@ -131,13 +154,20 @@ _CATEGORY_PATH_SQL = (
 # `_COUNTED_SQL`). Matched by name until ticket 11 settles Transfer semantics.
 TRANSFER_GROUP = "Transfer"
 
+# `t` is one side of a detected transfer pair (ticket 10).
+_PAIRED_SQL = (
+    "t.id IN (SELECT out_id FROM transfer_pairs UNION ALL SELECT in_id FROM transfer_pairs)"
+)
+
 # Transactions that count towards spend and income: not in a group marked
 # "Not income" (`categories.not_income`, read from the group so it covers its
-# subcategories and survives a rename) and not in the Transfer group. Takes
-# `TRANSFER_GROUP` as its one parameter.
+# subcategories and survives a rename), not in the Transfer group, and not in
+# a detected transfer pair, whatever their category. Takes `TRANSFER_GROUP`
+# as its one parameter.
 _COUNTED_SQL = (
     "COALESCE(p.not_income, c.not_income, 0) = 0"
     " AND COALESCE(p.name, c.name, '') <> ?"
+    f" AND NOT {_PAIRED_SQL}"
 )
 
 # What counts as spend, in one place so income (09) and transfer detection
@@ -147,18 +177,19 @@ _COUNTED_SQL = (
 #   merchant matched, so a purchase and its return net to zero.
 # - Checking accounts: outflows only. Deposits are income (`_INCOME_SQL`),
 #   never negative spend.
-# - Never the Transfer category or a "Not income" group, either direction:
-#   transfers are neither income nor expense, and a "Not income" deposit
-#   (reimbursement, tax refund, refund) has no spending category to credit.
-# - Card payoffs from checking are Uncategorized spend until ticket 10 pairs
-#   them; the card side's payment credit is then negative Uncategorized spend.
+# - Never a detected transfer pair, the Transfer category or a "Not income"
+#   group, either direction: transfers are neither income nor expense, and a
+#   "Not income" deposit (reimbursement, tax refund, refund) has no spending
+#   category to credit.
+# - A card payment that didn't pair (for example to a card that isn't
+#   configured) stays spend, Uncategorized unless a rule matched it.
 _SPEND_SQL = f"(a.type = 'credit_card' OR t.amount_cents < 0) AND {_COUNTED_SQL}"
 
 # What counts as income: any deposit (positive amount) into a checking
-# account, personal or business, unless it is in a "Not income" group or
-# Transfer. Card credits are never income; they are negative spend. Until
-# ticket 10 pairs transfers, a move between the owner's own checking
-# accounts is income on the receiving side.
+# account, personal or business, unless it is in a "Not income" group,
+# Transfer, or a detected transfer pair (so a move between the owner's own
+# checking accounts is not income). Card credits are never income; they are
+# negative spend.
 _INCOME_SQL = f"a.type = 'checking' AND t.amount_cents > 0 AND {_COUNTED_SQL}"
 _TRANSACTION_JOINS = (
     " FROM transactions t"
@@ -168,14 +199,14 @@ _TRANSACTION_JOINS = (
 )
 
 
-def _range_sql(date_range: DateRange | None) -> tuple[str, list[str]]:
-    """A condition on `t.date` limiting it to `date_range`, with its parameters."""
+def _range_sql(date_range: DateRange | None, column: str = "t.date") -> tuple[str, list[str]]:
+    """A condition on `column` limiting it to `date_range`, with its parameters."""
     conditions, params = ["1"], []
     if date_range is not None and date_range.start is not None:
-        conditions.append("t.date >= ?")
+        conditions.append(f"{column} >= ?")
         params.append(date_range.start.isoformat())
     if date_range is not None and date_range.end is not None:
-        conditions.append("t.date <= ?")
+        conditions.append(f"{column} <= ?")
         params.append(date_range.end.isoformat())
     return " AND ".join(conditions), params
 
@@ -232,6 +263,7 @@ class ImportReport:
     files_skipped: list[SkippedFile] = field(default_factory=list)
     transactions_added: int = 0
     duplicates_dropped: int = 0  # already in the ledger from an overlapping statement
+    transfers_paired: int = 0  # new transfer pairs found after the import
     warnings: list[str] = field(default_factory=list)
 
 
@@ -243,6 +275,11 @@ class Ledger:
         self._db_path = Path(db_path)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         with self._db() as db, db:
+            # A database from before ticket 10 already holds transactions:
+            # pair them here, once, so its totals are right before any rescan.
+            before_transfers = not db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'transfer_pairs'"
+            ).fetchone()
             self._create_or_upgrade(db)
             self._seed_starter_once(db, Path(starter_path))
             self._reclean_merchants(db)
@@ -252,6 +289,8 @@ class Ledger:
                 " name = excluded.name, bank = excluded.bank, type = excluded.type",
                 [(a.subfolder, a.name, a.bank, a.type) for a in config.accounts.values()],
             )
+            if before_transfers:
+                self._pair_transfers(db)
 
     # ---- import -------------------------------------------------------------
 
@@ -283,6 +322,8 @@ class Ledger:
                     if path.name.startswith("."):
                         continue
                     self._import_file(db, account, path, known, report)
+            with db:
+                report.transfers_paired = self._pair_transfers(db)
         return report
 
     def _import_file(
@@ -403,6 +444,36 @@ class Ledger:
                 stored,
             )
 
+    def _pair_transfers(self, db: sqlite3.Connection) -> int:
+        """Pair the transactions not yet in a pair, from this scan and earlier
+        ones, and store the new pairs (see `transfers.find_pairs`). Existing
+        pairs are kept as they are. Only accounts in config.yaml take part,
+        with their type from there. Returns the number of new pairs.
+
+        Hook for ticket 11 (undo): remember an undone pair in a table of its
+        own, say `undone_transfer_pairs (out_id, in_id)`, delete it from
+        `transfer_pairs`, and leave that exact combination out of the
+        possible pairs here, so it is never paired again."""
+        types = {a.subfolder: a.type for a in self._config.accounts.values()}
+        if not types:
+            return 0
+        marks = ", ".join("?" for _ in types)
+        rows = db.execute(
+            "SELECT t.id, t.account, t.date, t.amount_cents, t.description"
+            f" FROM transactions t WHERE t.account IN ({marks}) AND NOT {_PAIRED_SQL}",
+            list(types),
+        ).fetchall()
+        pairs = find_pairs(
+            Candidate(txn_id, account, types[account], dt.date.fromisoformat(date), cents, desc)
+            for txn_id, account, date, cents, desc in rows
+        )
+        found_at = dt.datetime.now().isoformat(timespec="seconds")
+        db.executemany(
+            "INSERT INTO transfer_pairs (kind, out_id, in_id, found_at) VALUES (?, ?, ?, ?)",
+            [(p.kind, p.out_id, p.in_id, found_at) for p in pairs],
+        )
+        return len(pairs)
+
     # ---- queries ------------------------------------------------------------
 
     def transactions(self, date_range: DateRange | None = None) -> pd.DataFrame:
@@ -518,6 +589,50 @@ class Ledger:
                 (UNCATEGORIZED, TRANSFER_GROUP, *params),
             ).fetchall()
         return [(dt.date.fromisoformat(d), cat, merchant, spend) for d, cat, merchant, spend in rows]
+
+    def detected_transfers(self, date_range: DateRange | None = None) -> pd.DataFrame:
+        """Detected transfer pairs with either side in `date_range` (default
+        all), newest money-out date first: kind (`Card payoff` or `Own-account
+        move`), amount (positive, in dollars), the date, account name and
+        description of the money-out and the money-in side, and the days
+        between them. The index, named `id`, is each pair's id; exports leave
+        it out."""
+        out_range, out_params = _range_sql(date_range, "o.date")
+        in_range, in_params = _range_sql(date_range, "i.date")
+        with self._db() as db:
+            rows = db.execute(
+                "SELECT tp.id, tp.kind, i.amount_cents,"
+                " o.date, oa.name, o.description, i.date, ia.name, i.description"
+                " FROM transfer_pairs tp"
+                " JOIN transactions o ON o.id = tp.out_id"
+                " JOIN accounts oa ON oa.subfolder = o.account"
+                " JOIN transactions i ON i.id = tp.in_id"
+                " JOIN accounts ia ON ia.subfolder = i.account"
+                f" WHERE ({out_range}) OR ({in_range})"
+                " ORDER BY o.date DESC, tp.id",
+                (*out_params, *in_params),
+            ).fetchall()
+        table = []
+        for _, kind, cents, out_date, out_acct, out_desc, in_date, in_acct, in_desc in rows:
+            out_day, in_day = dt.date.fromisoformat(out_date), dt.date.fromisoformat(in_date)
+            table.append(
+                (
+                    KIND_LABELS.get(kind, kind),
+                    cents / 100,
+                    out_day,
+                    out_acct,
+                    out_desc,
+                    in_day,
+                    in_acct,
+                    in_desc,
+                    abs((in_day - out_day).days),
+                )
+            )
+        return pd.DataFrame(
+            table,
+            columns=TRANSFER_COLUMNS,
+            index=pd.Index([row[0] for row in rows], name="id", dtype="int64"),
+        )
 
     def categories(self) -> list[str]:
         """Every category as a path such as `Food › Groceries`, each group

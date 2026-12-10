@@ -40,7 +40,7 @@ if st.button("Re-scan statements", type="primary"):
 report: ImportReport | None = st.session_state.get("report")
 if report is not None:
     st.subheader("Import summary")
-    c1, c2, c3, c4 = st.columns(4)
+    c1, c2, c3, c4, c5 = st.columns(5)
     c1.metric("Files imported", len(report.files_imported))
     c2.metric("Files skipped", len(report.files_skipped))
     c3.metric("Transactions added", report.transactions_added)
@@ -48,6 +48,11 @@ if report is not None:
         "Duplicates dropped",
         report.duplicates_dropped,
         help="Already imported from an overlapping statement for the same account",
+    )
+    c5.metric(
+        "Transfers detected",
+        report.transfers_paired,
+        help="New card payoffs and moves between own accounts; see Detected transfers",
     )
     for warning in report.warnings:
         st.warning(warning)
@@ -135,6 +140,7 @@ uncategorized = ledger.uncategorized_count(date_range)
     merchants_tab,
     income_tab,
     subscriptions_tab,
+    transfers_tab,
     transactions_tab,
     queue_tab,
     settings_tab,
@@ -144,6 +150,7 @@ uncategorized = ledger.uncategorized_count(date_range)
         "Top merchants",
         "Income vs expense",
         "Subscriptions",
+        "Detected transfers",
         "Transactions",
         f"Review queue ({uncategorized})",
         "Settings",
@@ -152,14 +159,15 @@ uncategorized = ledger.uncategorized_count(date_range)
 with spend_tab:
     st.caption(
         "Money out per month. Card credits count against their category;"
-        " checking deposits, Transfer and Not income are left out."
+        " checking deposits, detected transfers, Transfer and Not income are left out."
     )
     show_table(ledger.spend_by_category(date_range), "spend-by-category")
 with merchants_tab:
     show_table(ledger.top_merchants(date_range), "top-merchants")
 with income_tab:
     st.caption(
-        "Income is deposits into checking accounts, except Not income and Transfer;"
+        "Income is deposits into checking accounts, except Not income, Transfer and"
+        " detected transfers;"
         " card credits are never income. Expense is the Spend by category total."
     )
     income_vs_expense = ledger.income_vs_expense(date_range)
@@ -171,6 +179,13 @@ with income_tab:
     show_table(income_vs_expense, "income-vs-expense")
 with subscriptions_tab:
     subscriptions_page.render(ledger, date_range, show_table)
+with transfers_tab:
+    st.caption(
+        "Card payoffs from checking and moves between your own checking accounts,"
+        " paired after each re-scan. Both sides are left out of income and expense."
+        " A pair is listed when either side falls in the range."
+    )
+    show_table(ledger.detected_transfers(date_range), "detected-transfers")
 with transactions_tab:
     show_table(ledger.transactions(date_range), "transactions", editable=True)
 with queue_tab:
