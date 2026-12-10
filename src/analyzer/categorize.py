@@ -77,17 +77,27 @@ def category_path(group: str, name: str | None) -> str:
 
 @dataclass(frozen=True)
 class Rule:
-    pattern: str  # matched as whole words in the cleaned-up merchant name
+    pattern: str
     category_id: int
+    # A learned rule matches only a merchant equal to its pattern; a starter
+    # rule matches its pattern as whole words anywhere in the merchant.
+    learned: bool = False
 
 
 def match(merchant: str, rules: list[Rule]) -> int | None:
-    """The category of the most specific (longest) rule that matches, or None
-    for Uncategorized. Rules must be given in priority order for ties."""
+    """The category for a cleaned-up merchant name, or None for Uncategorized.
+    A learned rule for exactly this merchant wins; otherwise the most specific
+    (longest) starter rule that matches. Rules must be given in priority order
+    for ties."""
+    for rule in rules:
+        if rule.learned and rule.pattern == merchant:
+            return rule.category_id
     best: Rule | None = None
     for rule in rules:
-        if _matches(rule.pattern, merchant) and (
-            best is None or len(rule.pattern) > len(best.pattern)
+        if (
+            not rule.learned
+            and _matches(rule.pattern, merchant)
+            and (best is None or len(rule.pattern) > len(best.pattern))
         ):
             best = rule
     return best.category_id if best else None

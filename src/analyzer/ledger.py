@@ -15,6 +15,7 @@ from pathlib import Path
 import pandas as pd
 
 from .categorize import (
+    SEPARATOR,
     STARTER_PATH,
     UNCATEGORIZED,
     Rule,
@@ -68,6 +69,9 @@ CREATE TABLE IF NOT EXISTS rules (
     category_id INTEGER NOT NULL REFERENCES categories(id),
     source      TEXT NOT NULL CHECK (source IN ('starter', 'learned'))
 );
+-- One learned rule per merchant: a new correction replaces the old rule.
+CREATE UNIQUE INDEX IF NOT EXISTS rules_learned_pattern
+    ON rules(pattern) WHERE source = 'learned';
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -276,7 +280,8 @@ class Ledger:
 
     def transactions(self) -> pd.DataFrame:
         """All transactions, newest first: date, account, merchant, category,
-        description, amount."""
+        description, amount. The index, named `id`, is each transaction's id,
+        for `set_category`; exports leave it out."""
         return self._transactions_where("1")
 
     def review_queue(self) -> pd.DataFrame:
@@ -308,7 +313,7 @@ class Ledger:
     def _transactions_where(self, condition: str) -> pd.DataFrame:
         with self._db() as db:
             rows = db.execute(
-                f"SELECT t.date, a.name, t.merchant, {_CATEGORY_PATH_SQL},"
+                f"SELECT t.id, t.date, a.name, t.merchant, {_CATEGORY_PATH_SQL},"
                 " t.description, t.amount_cents"
                 " FROM transactions t"
                 " JOIN accounts a ON a.subfolder = t.account"
@@ -321,10 +326,63 @@ class Ledger:
         return pd.DataFrame(
             [
                 (dt.date.fromisoformat(d), acct, merchant, category, desc, cents / 100)
-                for d, acct, merchant, category, desc, cents in rows
+                for _, d, acct, merchant, category, desc, cents in rows
             ],
             columns=TRANSACTION_COLUMNS,
+            index=pd.Index([row[0] for row in rows], name="id", dtype="int64"),
         )
+
+    # ---- corrections --------------------------------------------------------
+
+    def set_category(self, transaction_id: int, category: str) -> None:
+        """Correct one transaction's category, given as a path from
+        `categories()` or `Uncategorized`, and learn it for future imports.
+
+        Only this transaction changes; others from the same merchant keep their
+        category. A learned rule for the transaction's cleaned-up merchant name
+        replaces any earlier one, and wins over starter rules when later
+        imports bring in that exact merchant. Choosing `Uncategorized` puts the
+        transaction back in the review queue and forgets the learned rule, so
+        future imports fall back to the starter rules.
+
+        Raises `ValueError` for an unknown transaction id or category."""
+        with self._db() as db, db:
+            row = db.execute(
+                "SELECT merchant FROM transactions WHERE id = ?", (transaction_id,)
+            ).fetchone()
+            if row is None:
+                raise ValueError(f"No transaction with id {transaction_id}")
+            (merchant,) = row
+            category_id = None if category == UNCATEGORIZED else self._category_id(db, category)
+            db.execute(
+                "UPDATE transactions SET category_id = ? WHERE id = ?",
+                (category_id, transaction_id),
+            )
+            db.execute(
+                "DELETE FROM rules WHERE source = 'learned' AND pattern = ?", (merchant,)
+            )
+            if category_id is not None:
+                db.execute(
+                    "INSERT INTO rules (pattern, category_id, source) VALUES (?, ?, 'learned')",
+                    (merchant, category_id),
+                )
+
+    @staticmethod
+    def _category_id(db: sqlite3.Connection, path: str) -> int:
+        group, _, name = path.partition(SEPARATOR)
+        if name:
+            row = db.execute(
+                "SELECT c.id FROM categories c JOIN categories p ON p.id = c.parent_id"
+                " WHERE p.parent_id IS NULL AND p.name = ? AND c.name = ?",
+                (group, name),
+            ).fetchone()
+        else:
+            row = db.execute(
+                "SELECT id FROM categories WHERE parent_id IS NULL AND name = ?", (group,)
+            ).fetchone()
+        if row is None:
+            raise ValueError(f"Unknown category {path!r}")
+        return int(row[0])
 
     # ---- export -------------------------------------------------------------
 
@@ -394,9 +452,9 @@ class Ledger:
     def _rules(db: sqlite3.Connection) -> list[Rule]:
         """Rules in priority order: learned before starter, then oldest first."""
         return [
-            Rule(pattern, category_id)
-            for pattern, category_id in db.execute(
-                "SELECT pattern, category_id FROM rules"
+            Rule(pattern, category_id, source == "learned")
+            for pattern, category_id, source in db.execute(
+                "SELECT pattern, category_id, source FROM rules"
                 " ORDER BY source = 'starter', id"
             )
         ]
