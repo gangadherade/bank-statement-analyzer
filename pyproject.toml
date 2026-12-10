@@ -11,7 +11,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "mypy>=1.10", "pandas-stubs", "types-PyYAML"]
+dev = ["pytest>=8", "mypy>=1.10", "pandas-stubs", "types-PyYAML", "types-openpyxl"]
 
 [build-system]
 requires = ["setuptools>=68"]
