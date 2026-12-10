@@ -7,3 +7,6 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 *.egg-info/
+
+# Claude Code agent worktrees
+.claude/worktrees/
