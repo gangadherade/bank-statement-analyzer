@@ -9,6 +9,9 @@
 # not_income: groups whose transactions are never income or spend, marked in
 #   the database so the mark survives a rename. It covers the group's
 #   subcategories. A deposit moved into one leaves income.
+# transfer: groups for money moved between your own accounts, also never income
+#   or spend, and marked the same way. For transfers the automatic pairing
+#   misses; corrections into it are learned like any other category.
 
 categories:
   Food: [Groceries, Dining, Coffee]
@@ -31,6 +34,7 @@ categories:
   Transfer: []
 
 not_income: [Not income]
+transfer: [Transfer]
 
 rules:
   Food › Groceries:

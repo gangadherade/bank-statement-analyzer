@@ -101,8 +101,9 @@ def test_review_queue_and_its_count_follow_the_range(ws: Workspace) -> None:
 
     assert set(queue["merchant"]) == {"CORNER BAKERY", "PAYROLL ACME CORP"}
     assert ledger.uncategorized_count(january) == 2
-    # No range still means everything.
-    assert ledger.uncategorized_count() == len(ledger.review_queue()) == 5
+    # No range still means everything, except the card payoff pair: detected
+    # transfers need no category, so they stay out of the queue.
+    assert ledger.uncategorized_count() == len(ledger.review_queue()) == 3
 
 
 # ---- spend by category -------------------------------------------------------

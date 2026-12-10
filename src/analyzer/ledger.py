@@ -67,6 +67,9 @@ CREATE TABLE IF NOT EXISTS categories (
     -- 1 on a group whose transactions are never income or spend ("Not income");
     -- it covers the group's subcategories. Read from the group, never by name.
     not_income INTEGER NOT NULL DEFAULT 0 CHECK (not_income IN (0, 1)),
+    -- 1 on a group for money moved between the owner's own accounts
+    -- ("Transfer"): never income or spend. Read from the group, like not_income.
+    transfer   INTEGER NOT NULL DEFAULT 0 CHECK (transfer IN (0, 1)),
     UNIQUE (parent_id, name)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS categories_top_level_name
@@ -101,6 +104,15 @@ CREATE TABLE IF NOT EXISTS transfer_pairs (
     in_id    INTEGER NOT NULL UNIQUE REFERENCES transactions(id),
     found_at TEXT NOT NULL
 );
+-- Pairs the owner undid (ticket 11). That exact combination is never paired
+-- again; each side can still pair with a different partner.
+CREATE TABLE IF NOT EXISTS undone_transfer_pairs (
+    out_id    INTEGER NOT NULL REFERENCES transactions(id),
+    in_id     INTEGER NOT NULL REFERENCES transactions(id),
+    kind      TEXT NOT NULL,
+    undone_at TEXT NOT NULL,
+    PRIMARY KEY (out_id, in_id)
+);
 """
 
 # Columns a database from before categories (tickets 01-04) is missing.
@@ -116,6 +128,12 @@ NOT_INCOME_COLUMN = (
 )
 # The starter group an upgraded database marks, by name, once.
 NOT_INCOME_GROUP = "Not income"
+# The Transfer marker, which a database from before ticket 11 is missing.
+TRANSFER_COLUMN = (
+    "ALTER TABLE categories ADD COLUMN transfer INTEGER NOT NULL DEFAULT 0"
+    " CHECK (transfer IN (0, 1))"
+)
+TRANSFER_GROUP = "Transfer"  # the starter group an upgraded database marks, once
 
 TRANSACTION_COLUMNS = ["date", "account", "merchant", "category", "description", "amount"]
 TOP_MERCHANT_COLUMNS = ["rank", "merchant", "transactions", "spend"]
@@ -150,23 +168,21 @@ _CATEGORY_PATH_SQL = (
 )
 
 
-# The category group whose transactions are never spend or income (see
-# `_COUNTED_SQL`). Matched by name until ticket 11 settles Transfer semantics.
-TRANSFER_GROUP = "Transfer"
-
 # `t` is one side of a detected transfer pair (ticket 10).
 _PAIRED_SQL = (
     "t.id IN (SELECT out_id FROM transfer_pairs UNION ALL SELECT in_id FROM transfer_pairs)"
 )
 
+# The review queue: Uncategorized, and not one side of a detected transfer.
+_IN_REVIEW_QUEUE_SQL = f"t.category_id IS NULL AND NOT {_PAIRED_SQL}"
+
 # Transactions that count towards spend and income: not in a group marked
-# "Not income" (`categories.not_income`, read from the group so it covers its
-# subcategories and survives a rename), not in the Transfer group, and not in
-# a detected transfer pair, whatever their category. Takes `TRANSFER_GROUP`
-# as its one parameter.
+# "Not income" or "Transfer" (`categories.not_income` / `.transfer`, read from
+# the group so they cover its subcategories and survive a rename), and not in
+# a detected transfer pair, whatever their category.
 _COUNTED_SQL = (
     "COALESCE(p.not_income, c.not_income, 0) = 0"
-    " AND COALESCE(p.name, c.name, '') <> ?"
+    " AND COALESCE(p.transfer, c.transfer, 0) = 0"
     f" AND NOT {_PAIRED_SQL}"
 )
 
@@ -450,10 +466,8 @@ class Ledger:
         pairs are kept as they are. Only accounts in config.yaml take part,
         with their type from there. Returns the number of new pairs.
 
-        Hook for ticket 11 (undo): remember an undone pair in a table of its
-        own, say `undone_transfer_pairs (out_id, in_id)`, delete it from
-        `transfer_pairs`, and leave that exact combination out of the
-        possible pairs here, so it is never paired again."""
+        Pairs the owner undid (`undone_transfer_pairs`) are never made again;
+        their transactions can still pair with a different partner."""
         types = {a.subfolder: a.type for a in self._config.accounts.values()}
         if not types:
             return 0
@@ -463,9 +477,15 @@ class Ledger:
             f" FROM transactions t WHERE t.account IN ({marks}) AND NOT {_PAIRED_SQL}",
             list(types),
         ).fetchall()
+        undone = set(db.execute("SELECT out_id, in_id FROM undone_transfer_pairs").fetchall())
         pairs = find_pairs(
-            Candidate(txn_id, account, types[account], dt.date.fromisoformat(date), cents, desc)
-            for txn_id, account, date, cents, desc in rows
+            (
+                Candidate(
+                    txn_id, account, types[account], dt.date.fromisoformat(date), cents, desc
+                )
+                for txn_id, account, date, cents, desc in rows
+            ),
+            undone,
         )
         found_at = dt.datetime.now().isoformat(timespec="seconds")
         db.executemany(
@@ -484,14 +504,17 @@ class Ledger:
 
     def review_queue(self, date_range: DateRange | None = None) -> pd.DataFrame:
         """Uncategorized transactions in `date_range` (default all), newest
-        first, in the same columns as `transactions()`."""
-        return self._transactions_where("t.category_id IS NULL", date_range)
+        first, in the same columns as `transactions()`. Detected transfers are
+        left out: they need no category, as they count as neither income nor
+        expense. Undoing a pair brings its uncategorized sides back."""
+        return self._transactions_where(_IN_REVIEW_QUEUE_SQL, date_range)
 
     def uncategorized_count(self, date_range: DateRange | None = None) -> int:
+        """How many transactions are in the review queue for `date_range`."""
         in_range, params = _range_sql(date_range)
         with self._db() as db:
             (count,) = db.execute(
-                f"SELECT COUNT(*) FROM transactions t WHERE t.category_id IS NULL AND {in_range}",
+                f"SELECT COUNT(*) FROM transactions t WHERE {_IN_REVIEW_QUEUE_SQL} AND {in_range}",
                 params,
             ).fetchone()
         return int(count)
@@ -574,7 +597,7 @@ class Ledger:
             rows = db.execute(
                 f"SELECT t.date, t.amount_cents{_TRANSACTION_JOINS}"
                 f" WHERE {_INCOME_SQL} AND {in_range}",
-                (TRANSFER_GROUP, *params),
+                params,
             ).fetchall()
         return [(dt.date.fromisoformat(d), cents) for d, cents in rows]
 
@@ -586,7 +609,7 @@ class Ledger:
             rows = db.execute(
                 f"SELECT t.date, {_CATEGORY_PATH_SQL}, t.merchant, -t.amount_cents"
                 f"{_TRANSACTION_JOINS} WHERE {_SPEND_SQL} AND {in_range}",
-                (UNCATEGORIZED, TRANSFER_GROUP, *params),
+                (UNCATEGORIZED, *params),
             ).fetchall()
         return [(dt.date.fromisoformat(d), cat, merchant, spend) for d, cat, merchant, spend in rows]
 
@@ -633,6 +656,23 @@ class Ledger:
             columns=TRANSFER_COLUMNS,
             index=pd.Index([row[0] for row in rows], name="id", dtype="int64"),
         )
+
+    def undo_transfer(self, pair_id: int) -> None:
+        """Undo a detected transfer pair: both transactions count as normal
+        income or expense again, and the pair is remembered so later re-scans
+        never make it again. Raises `ValueError` for an unknown pair id."""
+        with self._db() as db, db:
+            row = db.execute(
+                "SELECT out_id, in_id, kind FROM transfer_pairs WHERE id = ?", (pair_id,)
+            ).fetchone()
+            if row is None:
+                raise ValueError(f"No detected transfer with id {pair_id}")
+            db.execute(
+                "INSERT OR IGNORE INTO undone_transfer_pairs (out_id, in_id, kind, undone_at)"
+                " VALUES (?, ?, ?, ?)",
+                (*row, dt.datetime.now().isoformat(timespec="seconds")),
+            )
+            db.execute("DELETE FROM transfer_pairs WHERE id = ?", (pair_id,))
 
     def categories(self) -> list[str]:
         """Every category as a path such as `Food › Groceries`, each group
@@ -972,20 +1012,25 @@ class Ledger:
     def _create_or_upgrade(db: sqlite3.Connection) -> None:
         """Create the tables, or bring an older database up to date: add the
         new columns, and fill in merchants once the starter rules are seeded
-        (see `_seed_starter_once`). A database from before the "Not income"
-        marker gets it on its `Not income` group, matched by name this once."""
+        (see `_seed_starter_once`). A database from before the "Not income" or
+        "Transfer" marker gets it on its `Not income` or `Transfer` group,
+        matched by name this once."""
         existing = {row[1] for row in db.execute("PRAGMA table_info(transactions)")}
         if existing:
             for column, ddl in ADDED_COLUMNS.items():
                 if column not in existing:
                     db.execute(ddl)
         category_columns = {row[1] for row in db.execute("PRAGMA table_info(categories)")}
-        if category_columns and "not_income" not in category_columns:
-            db.execute(NOT_INCOME_COLUMN)
-            db.execute(
-                "UPDATE categories SET not_income = 1 WHERE parent_id IS NULL AND name = ?",
-                (NOT_INCOME_GROUP,),
-            )
+        for column, ddl, group in (
+            ("not_income", NOT_INCOME_COLUMN, NOT_INCOME_GROUP),
+            ("transfer", TRANSFER_COLUMN, TRANSFER_GROUP),
+        ):
+            if category_columns and column not in category_columns:
+                db.execute(ddl)
+                db.execute(
+                    f"UPDATE categories SET {column} = 1 WHERE parent_id IS NULL AND name = ?",
+                    (group,),
+                )
         db.executescript(SCHEMA)
 
     @staticmethod
@@ -1037,6 +1082,10 @@ class Ledger:
         db.executemany(
             "UPDATE categories SET not_income = 1 WHERE id = ?",
             [(ids[group],) for group in starter.not_income_groups],
+        )
+        db.executemany(
+            "UPDATE categories SET transfer = 1 WHERE id = ?",
+            [(ids[group],) for group in starter.transfer_groups],
         )
         db.executemany(
             "INSERT INTO rules (pattern, category_id, source) VALUES (?, ?, 'starter')",

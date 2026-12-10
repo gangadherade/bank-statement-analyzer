@@ -74,12 +74,15 @@ class Starter:
     rules: list[tuple[str, str]]  # (pattern, category path such as "Food › Groceries")
     # Groups whose transactions are never income or spend ("Not income").
     not_income_groups: list[str] = field(default_factory=list)
+    # Groups for money moved between the owner's own accounts ("Transfer"):
+    # never income or spend either.
+    transfer_groups: list[str] = field(default_factory=list)
 
 
 def load_starter(path: Path) -> Starter:
-    """Read the starter categories, rules and "Not income" groups. Every rule
-    must name a listed category, and every "Not income" entry a listed group.
-    Raises `ValueError` describing the problem."""
+    """Read the starter categories, rules, and "Not income" and "Transfer"
+    groups. Every rule must name a listed category, and every "Not income" or
+    "Transfer" entry a listed group. Raises `ValueError` describing the problem."""
     raw: Any = yaml.safe_load(path.read_text())
     if not isinstance(raw, dict):
         raise ValueError(f"{path}: expected 'categories' and 'rules'")
@@ -94,11 +97,13 @@ def load_starter(path: Path) -> Starter:
             raise ValueError(f"{path}: rule category {path_text!r} is not in 'categories'")
         rules.extend((str(p).upper().strip(), str(path_text)) for p in patterns)
     groups = {g for g, n in categories if n is None}
-    not_income = [str(g) for g in raw.get("not_income") or []]
-    for group in not_income:
-        if group not in groups:
-            raise ValueError(f"{path}: not_income group {group!r} is not a group in 'categories'")
-    return Starter(categories, rules, not_income)
+    marked: dict[str, list[str]] = {}
+    for key in ("not_income", "transfer"):
+        marked[key] = [str(g) for g in raw.get(key) or []]
+        for group in marked[key]:
+            if group not in groups:
+                raise ValueError(f"{path}: {key} group {group!r} is not a group in 'categories'")
+    return Starter(categories, rules, marked["not_income"], marked["transfer"])
 
 
 def category_path(group: str, name: str | None) -> str:

@@ -18,7 +18,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 
 CHECKING = "checking"
@@ -110,8 +110,12 @@ def _kind(out: Candidate, into: Candidate) -> str | None:
     return None
 
 
-def find_pairs(candidates: Iterable[Candidate]) -> list[Pair]:
-    """Pair up `candidates`, each at most once.
+def find_pairs(
+    candidates: Iterable[Candidate], excluded: Collection[tuple[int, int]] = ()
+) -> list[Pair]:
+    """Pair up `candidates`, each at most once. `excluded` holds (out id, in
+    id) combinations that are never a pair (ones the owner undid); each side
+    can still pair with another partner.
 
     Every money-out and money-in transaction of equal size, in different
     accounts, at most `MAX_DAYS` apart and of a pairable kind (see the module
@@ -133,7 +137,11 @@ def find_pairs(candidates: Iterable[Candidate]) -> list[Pair]:
         for out in outs:
             for into in ins:
                 gap = abs((into.date - out.date).days)
-                if gap <= MAX_DAYS and (kind := _kind(out, into)) is not None:
+                if (
+                    gap <= MAX_DAYS
+                    and (out.id, into.id) not in excluded
+                    and (kind := _kind(out, into)) is not None
+                ):
                     possible.append((gap, out.id, into.id, kind))
 
     used: set[int] = set()

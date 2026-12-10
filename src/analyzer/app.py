@@ -185,7 +185,34 @@ with transfers_tab:
         " paired after each re-scan. Both sides are left out of income and expense."
         " A pair is listed when either side falls in the range."
     )
-    show_table(ledger.detected_transfers(date_range), "detected-transfers")
+    transfer_flash = st.session_state.pop("transfers-flash", None)
+    if transfer_flash is not None:
+        st.success(transfer_flash)
+    transfers = ledger.detected_transfers(date_range)
+    show_table(transfers, "detected-transfers")
+    if not transfers.empty:
+        labels = {
+            pair_id: f"{out_date} · {amount:,.2f} · {out_account} → {in_account}"
+            for pair_id, out_date, amount, out_account, in_account in zip(
+                transfers.index.tolist(),
+                transfers["out date"],
+                transfers["amount"],
+                transfers["out account"],
+                transfers["in account"],
+                strict=True,
+            )
+        }
+        u1, u2, _ = st.columns([3, 1, 2])
+        chosen = u1.selectbox(
+            "Not a transfer?", list(labels), format_func=labels.__getitem__, key="undo-pair"
+        )
+        if u2.button("Undo pair", key="undo-pair-button") and chosen is not None:
+            ledger.undo_transfer(int(chosen))
+            st.session_state["transfers-flash"] = (
+                "Pair undone. Both sides count as income or expense again, and the"
+                " pair won't be made again on later re-scans."
+            )
+            st.rerun()
 with transactions_tab:
     show_table(ledger.transactions(date_range), "transactions", editable=True)
 with queue_tab:
