@@ -14,7 +14,13 @@ from pathlib import Path
 import pandas as pd
 
 from .config import Account, Config
-from .parsers import SUPPORTED_SUFFIXES, ParsedRow, UnrecognizedFormat, parse_file
+from .parsers import (
+    SUPPORTED_SUFFIXES,
+    MappingMismatch,
+    ParsedRow,
+    UnrecognizedFormat,
+    parse_file,
+)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
@@ -125,12 +131,24 @@ class Ledger:
             skip("already imported", warn=False)
             return
         try:
-            parsed = parse_file(path.suffix, content)
+            parsed = parse_file(path.suffix, content, account.columns)
+        except MappingMismatch as exc:
+            skip(
+                f"doesn't fit the column mapping for '{account.subfolder}' in config.yaml"
+                f" ({exc})",
+                warn=True,
+            )
+            return
         except UnrecognizedFormat as exc:
-            skip(f"unrecognized format ({exc})", warn=True)
+            hint = (
+                ""
+                if account.columns
+                else f"; add a column mapping for '{account.subfolder}' in config.yaml"
+            )
+            skip(f"unrecognized format ({exc}){hint}", warn=True)
             return
         fmt = parsed.format
-        if (fmt.bank, fmt.account_type) != (account.bank, account.type):
+        if fmt is not None and (fmt.bank, fmt.account_type) != (account.bank, account.type):
             skip(
                 f"looks like a {fmt.bank} {fmt.account_type} export, but folder"
                 f" '{account.subfolder}' is configured as {account.bank} {account.type}",

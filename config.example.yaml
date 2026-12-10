@@ -8,3 +8,18 @@ accounts:
     name: BoA Checking (personal)
     bank: boa
     type: checking
+
+  # A folder whose files the app doesn't recognize can name its columns instead.
+  # The mapping replaces automatic detection for every file in that folder.
+  # Dates must be MM/DD/YYYY.
+  # other-bank-checking:
+  #   name: Other Bank Checking
+  #   bank: boa
+  #   type: checking
+  #   columns:
+  #     date: Trans Date
+  #     description: Memo
+  #     amount: Amount          # one column, money out negative
+  #     # ...or instead of amount, two columns (money out, money in):
+  #     # debit: Withdrawals
+  #     # credit: Deposits

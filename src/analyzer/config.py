@@ -8,6 +8,8 @@ from typing import Any
 
 import yaml
 
+from .parsers import Columns
+
 BANKS = ("boa", "citi")
 ACCOUNT_TYPES = ("checking", "credit_card")
 
@@ -22,6 +24,7 @@ class Account:
     name: str
     bank: str
     type: str
+    columns: Columns | None = None  # a custom column mapping overrides format detection
 
 
 @dataclass(frozen=True)
@@ -76,4 +79,34 @@ def _parse_account(subfolder: str, spec: Any) -> Account:
         raise ConfigError(
             f"'{where}.type' must be one of: {', '.join(ACCOUNT_TYPES)} (got {acct_type!r})"
         )
-    return Account(subfolder, name.strip(), str(bank), str(acct_type))
+    columns = _parse_columns(where, spec["columns"]) if "columns" in spec else None
+    return Account(subfolder, name.strip(), str(bank), str(acct_type), columns)
+
+
+COLUMN_KEYS = ("date", "description", "amount", "debit", "credit")
+
+
+def _parse_columns(where: str, raw: Any) -> Columns:
+    where = f"{where}.columns"
+    if not isinstance(raw, dict):
+        raise ConfigError(
+            f"'{where}' must map date, description, and either amount or debit and credit"
+            " to the file's column names"
+        )
+    for key in raw:
+        if key not in COLUMN_KEYS:
+            raise ConfigError(
+                f"'{where}' has an unknown key {str(key)!r}; use: {', '.join(COLUMN_KEYS)}"
+            )
+    names: dict[str, str] = {}
+    for key, value in raw.items():
+        if not isinstance(value, str) or not value.strip():
+            raise ConfigError(f"'{where}.{key}' must be a column name")
+        names[str(key)] = value.strip()
+    for key in ("date", "description"):
+        if key not in names:
+            raise ConfigError(f"'{where}.{key}' is required")
+    amount_keys = {"amount", "debit", "credit"} & names.keys()
+    if amount_keys not in ({"amount"}, {"debit", "credit"}):
+        raise ConfigError(f"'{where}' needs either 'amount' or both 'debit' and 'credit'")
+    return Columns(**names)
