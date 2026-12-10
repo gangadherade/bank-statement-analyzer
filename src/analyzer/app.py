@@ -5,13 +5,15 @@ Start it with `./run.sh` from the repo root.
 
 from __future__ import annotations
 
+import datetime as dt
 import os
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
 
-from analyzer import ConfigError, ImportReport, Ledger, load_config
+from analyzer import ConfigError, DateRange, ImportReport, Ledger, load_config, preset_range
+from analyzer.dates import CUSTOM, DEFAULT_PRESET, PRESETS
 
 REPO = Path(__file__).resolve().parents[2]
 CONFIG_PATH = Path(os.environ.get("ANALYZER_CONFIG", REPO / "config.yaml"))
@@ -56,12 +58,31 @@ if report is not None:
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
+def date_range_picker() -> DateRange:
+    """The range every view below shows: a preset, or two dates for Custom."""
+    today = dt.date.today()
+    p1, p2, p3, _ = st.columns([1, 1, 1, 3])
+    preset = p1.selectbox("Date range", PRESETS, index=PRESETS.index(DEFAULT_PRESET))
+    if preset != CUSTOM:
+        chosen = preset_range(preset, today)
+        st.caption(chosen.label())
+        return chosen
+    start = p2.date_input("From", dt.date(today.year, 1, 1), key="range-start")
+    end = p3.date_input("To", today, key="range-end")
+    assert isinstance(start, dt.date) and isinstance(end, dt.date)
+    if start > end:
+        st.error("The From date is after the To date.")
+        st.stop()
+    return preset_range(CUSTOM, today, start, end)
+
+
 def show_table(view: pd.DataFrame, file_stem: str) -> None:
+    money = view.select_dtypes("float").columns
     st.dataframe(
         view,
         hide_index=True,
         width="stretch",
-        column_config={"amount": st.column_config.NumberColumn(format="%.2f")},
+        column_config={c: st.column_config.NumberColumn(format="%.2f") for c in money},
     )
     d1, d2, _ = st.columns([1, 1, 4])
     d1.download_button(
@@ -80,15 +101,24 @@ def show_table(view: pd.DataFrame, file_stem: str) -> None:
     )
 
 
-uncategorized = ledger.uncategorized_count()
-transactions_tab, queue_tab = st.tabs(
-    ["Transactions", f"Review queue ({uncategorized})"]
+date_range = date_range_picker()
+uncategorized = ledger.uncategorized_count(date_range)
+spend_tab, merchants_tab, transactions_tab, queue_tab = st.tabs(
+    ["Spend by category", "Top merchants", "Transactions", f"Review queue ({uncategorized})"]
 )
+with spend_tab:
+    st.caption(
+        "Money out per month. Card credits count against their category;"
+        " checking deposits, Transfer and Not income are left out."
+    )
+    show_table(ledger.spend_by_category(date_range), "spend-by-category")
+with merchants_tab:
+    show_table(ledger.top_merchants(date_range), "top-merchants")
 with transactions_tab:
-    show_table(ledger.transactions(), "transactions")
+    show_table(ledger.transactions(date_range), "transactions")
 with queue_tab:
     st.metric("Uncategorized transactions", uncategorized)
     if uncategorized:
-        show_table(ledger.review_queue(), "review-queue")
+        show_table(ledger.review_queue(date_range), "review-queue")
     else:
-        st.success("Every transaction has a category.")
+        st.success("Every transaction in this range has a category.")

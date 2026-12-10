@@ -24,6 +24,7 @@ from .categorize import (
     match,
 )
 from .config import Account, Config
+from .dates import DateRange, months_between
 from .parsers import (
     SUPPORTED_SUFFIXES,
     MappingMismatch,
@@ -82,12 +83,53 @@ ADDED_COLUMNS = {
 }
 
 TRANSACTION_COLUMNS = ["date", "account", "merchant", "category", "description", "amount"]
+TOP_MERCHANT_COLUMNS = ["rank", "merchant", "transactions", "spend"]
 
 _CATEGORY_PATH_SQL = (
     "CASE WHEN c.id IS NULL THEN ?"
     " WHEN p.id IS NULL THEN c.name"
     " ELSE p.name || ' › ' || c.name END"
 )
+
+
+# Category groups whose transactions are never spend (see `_SPEND_SQL`). Matched
+# by name for now; ticket 09 marks "Not income" in SQLite.
+NOT_SPEND_GROUPS = ("Transfer", "Not income")
+
+# What counts as spend, in one place so income (09) and transfer detection
+# (10) can extend it. Spend is money out as a positive number:
+# - Card accounts: every transaction. Purchases are spend; credits (returns,
+#   merchant refunds, cashback) are negative spend in the category their
+#   merchant matched, so a purchase and its return net to zero.
+# - Checking accounts: outflows only. Deposits are income (09), never
+#   negative spend.
+# - Never the Transfer category or the "Not income" group, either direction:
+#   transfers are neither income nor expense, and a "Not income" deposit
+#   (reimbursement, tax refund, refund) has no spending category to credit.
+# - Card payoffs from checking are Uncategorized spend until ticket 10 pairs
+#   them; the card side's payment credit is then negative Uncategorized spend.
+_SPEND_SQL = (
+    "(a.type = 'credit_card' OR t.amount_cents < 0)"
+    f" AND COALESCE(p.name, c.name, '') NOT IN ({', '.join('?' for _ in NOT_SPEND_GROUPS)})"
+)
+_TRANSACTION_JOINS = (
+    " FROM transactions t"
+    " JOIN accounts a ON a.subfolder = t.account"
+    " LEFT JOIN categories c ON c.id = t.category_id"
+    " LEFT JOIN categories p ON p.id = c.parent_id"
+)
+
+
+def _range_sql(date_range: DateRange | None) -> tuple[str, list[str]]:
+    """A condition on `t.date` limiting it to `date_range`, with its parameters."""
+    conditions, params = ["1"], []
+    if date_range is not None and date_range.start is not None:
+        conditions.append("t.date >= ?")
+        params.append(date_range.start.isoformat())
+    if date_range is not None and date_range.end is not None:
+        conditions.append("t.date <= ?")
+        params.append(date_range.end.isoformat())
+    return " AND ".join(conditions), params
 
 
 @dataclass(frozen=True)
@@ -274,22 +316,78 @@ class Ledger:
 
     # ---- queries ------------------------------------------------------------
 
-    def transactions(self) -> pd.DataFrame:
-        """All transactions, newest first: date, account, merchant, category,
-        description, amount."""
-        return self._transactions_where("1")
+    def transactions(self, date_range: DateRange | None = None) -> pd.DataFrame:
+        """Transactions in `date_range` (default all), newest first: date,
+        account, merchant, category, description, amount."""
+        return self._transactions_where("1", date_range)
 
-    def review_queue(self) -> pd.DataFrame:
-        """Uncategorized transactions, newest first, in the same columns as
-        `transactions()`."""
-        return self._transactions_where("t.category_id IS NULL")
+    def review_queue(self, date_range: DateRange | None = None) -> pd.DataFrame:
+        """Uncategorized transactions in `date_range` (default all), newest
+        first, in the same columns as `transactions()`."""
+        return self._transactions_where("t.category_id IS NULL", date_range)
 
-    def uncategorized_count(self) -> int:
+    def uncategorized_count(self, date_range: DateRange | None = None) -> int:
+        in_range, params = _range_sql(date_range)
         with self._db() as db:
             (count,) = db.execute(
-                "SELECT COUNT(*) FROM transactions WHERE category_id IS NULL"
+                f"SELECT COUNT(*) FROM transactions t WHERE t.category_id IS NULL AND {in_range}",
+                params,
             ).fetchone()
         return int(count)
+
+    def spend_by_category(self, date_range: DateRange | None = None) -> pd.DataFrame:
+        """Spend (see `_SPEND_SQL`) per category and month in `date_range`
+        (default all): a `category` column, one `YYYY-MM` column for every
+        month the range spans, and a `total`. One row per category with any
+        spend transactions, largest total first. Amounts in dollars."""
+        rows = self._spend_rows(date_range)
+        start = date_range.start if date_range and date_range.start else None
+        end = date_range.end if date_range and date_range.end else None
+        if rows:
+            start = start or min(d for d, _, _, _ in rows)
+            end = end or max(d for d, _, _, _ in rows)
+        months = months_between(start, end) if start and end else []
+        cents: dict[str, dict[str, int]] = {}
+        for date, category, _, spend in rows:
+            by_month = cents.setdefault(category, dict.fromkeys(months, 0))
+            by_month[f"{date:%Y-%m}"] += spend
+        table = [
+            (category, *(by_month[m] / 100 for m in months), sum(by_month.values()) / 100)
+            for category, by_month in sorted(
+                cents.items(), key=lambda item: (-sum(item[1].values()), item[0].casefold())
+            )
+        ]
+        return pd.DataFrame(table, columns=["category", *months, "total"])
+
+    def top_merchants(self, date_range: DateRange | None = None) -> pd.DataFrame:
+        """Cleaned-up merchants ranked by total spend (see `_SPEND_SQL`) in
+        `date_range` (default all), largest first: rank, merchant, number of
+        transactions, spend in dollars. Ties are in merchant order."""
+        totals: dict[str, int] = {}
+        counts: Counter[str] = Counter()
+        for _, _, merchant, spend in self._spend_rows(date_range):
+            totals[merchant] = totals.get(merchant, 0) + spend
+            counts[merchant] += 1
+        ranked = sorted(totals.items(), key=lambda item: (-item[1], item[0].casefold()))
+        return pd.DataFrame(
+            [
+                (rank, merchant, counts[merchant], spend / 100)
+                for rank, (merchant, spend) in enumerate(ranked, start=1)
+            ],
+            columns=TOP_MERCHANT_COLUMNS,
+        )
+
+    def _spend_rows(self, date_range: DateRange | None) -> list[tuple[dt.date, str, str, int]]:
+        """(date, category path, merchant, spend in cents) for every spend
+        transaction in `date_range`."""
+        in_range, params = _range_sql(date_range)
+        with self._db() as db:
+            rows = db.execute(
+                f"SELECT t.date, {_CATEGORY_PATH_SQL}, t.merchant, -t.amount_cents"
+                f"{_TRANSACTION_JOINS} WHERE {_SPEND_SQL} AND {in_range}",
+                (UNCATEGORIZED, *NOT_SPEND_GROUPS, *params),
+            ).fetchall()
+        return [(dt.date.fromisoformat(d), cat, merchant, spend) for d, cat, merchant, spend in rows]
 
     def categories(self) -> list[str]:
         """Every category as a path such as `Food › Groceries`, each group
@@ -305,7 +403,10 @@ class Ledger:
 
         return [category_path(group, name) for group, name in sorted(rows, key=order)]
 
-    def _transactions_where(self, condition: str) -> pd.DataFrame:
+    def _transactions_where(
+        self, condition: str, date_range: DateRange | None = None
+    ) -> pd.DataFrame:
+        in_range, params = _range_sql(date_range)
         with self._db() as db:
             rows = db.execute(
                 f"SELECT t.date, a.name, t.merchant, {_CATEGORY_PATH_SQL},"
@@ -314,9 +415,9 @@ class Ledger:
                 " JOIN accounts a ON a.subfolder = t.account"
                 " LEFT JOIN categories c ON c.id = t.category_id"
                 " LEFT JOIN categories p ON p.id = c.parent_id"
-                f" WHERE {condition}"
+                f" WHERE {condition} AND {in_range}"
                 " ORDER BY t.date DESC, t.id ASC",
-                (UNCATEGORIZED,),
+                (UNCATEGORIZED, *params),
             ).fetchall()
         return pd.DataFrame(
             [
