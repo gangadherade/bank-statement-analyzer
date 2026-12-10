@@ -5,14 +5,17 @@ Start it with `./run.sh` from the repo root.
 
 from __future__ import annotations
 
+import datetime as dt
 import os
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 import streamlit as st
 
-from analyzer import ConfigError, ImportReport, Ledger, load_config
+from analyzer import ConfigError, DateRange, ImportReport, Ledger, load_config, preset_range
 from analyzer.categorize import UNCATEGORIZED
+from analyzer.dates import CUSTOM, DEFAULT_PRESET, PRESETS
 
 REPO = Path(__file__).resolve().parents[2]
 CONFIG_PATH = Path(os.environ.get("ANALYZER_CONFIG", REPO / "config.yaml"))
@@ -57,32 +60,56 @@ if report is not None:
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
-def show_table(view: pd.DataFrame, file_stem: str) -> None:
-    """The view with an editable category column, and download buttons. A
-    category edit is saved through `Ledger.set_category`, then the page reruns."""
-    # A fresh editor key after each save, so Streamlit doesn't replay the old
-    # edit onto whichever row now sits in that position.
-    version = st.session_state.get("category_edits", 0)
-    edited = st.data_editor(
-        view,
-        hide_index=True,
-        width="stretch",
-        disabled=[c for c in view.columns if c != "category"],
-        column_config={
-            "amount": st.column_config.NumberColumn(format="%.2f"),
-            "category": st.column_config.SelectboxColumn(
-                options=[UNCATEGORIZED, *ledger.categories()], required=True
-            ),
-        },
-        key=f"{file_stem}-editor-{version}",
-    )
-    changed = edited["category"] != view["category"]
-    if changed.any():
-        new = edited.loc[changed, "category"]
-        for txn_id, category in zip(new.index.tolist(), new.tolist(), strict=True):
-            ledger.set_category(int(txn_id), str(category))
-        st.session_state["category_edits"] = version + 1
-        st.rerun()
+def date_range_picker() -> DateRange:
+    """The range every view below shows: a preset, or two dates for Custom."""
+    today = dt.date.today()
+    p1, p2, p3, _ = st.columns([1, 1, 1, 3])
+    preset = p1.selectbox("Date range", PRESETS, index=PRESETS.index(DEFAULT_PRESET))
+    if preset != CUSTOM:
+        chosen = preset_range(preset, today)
+        st.caption(chosen.label())
+        return chosen
+    start = p2.date_input("From", dt.date(today.year, 1, 1), key="range-start")
+    end = p3.date_input("To", today, key="range-end")
+    assert isinstance(start, dt.date) and isinstance(end, dt.date)
+    if start > end:
+        st.error("The From date is after the To date.")
+        st.stop()
+    return preset_range(CUSTOM, today, start, end)
+
+
+def show_table(view: pd.DataFrame, file_stem: str, editable: bool = False) -> None:
+    """The view and its download buttons. With `editable`, the category column
+    can be changed: each edit is saved through `Ledger.set_category`, then the
+    page reruns."""
+    money = view.select_dtypes("float").columns
+    column_config: dict[str, Any] = {
+        c: st.column_config.NumberColumn(format="%.2f") for c in money
+    }
+    if not editable:
+        st.dataframe(view, hide_index=True, width="stretch", column_config=column_config)
+    else:
+        # A fresh editor key after each save, so Streamlit doesn't replay the old
+        # edit onto whichever row now sits in that position.
+        version = st.session_state.get("category_edits", 0)
+        column_config["category"] = st.column_config.SelectboxColumn(
+            options=[UNCATEGORIZED, *ledger.categories()], required=True
+        )
+        edited = st.data_editor(
+            view,
+            hide_index=True,
+            width="stretch",
+            disabled=[c for c in view.columns if c != "category"],
+            column_config=column_config,
+            key=f"{file_stem}-editor-{version}",
+        )
+        changed = edited["category"] != view["category"]
+        if changed.any():
+            new = edited.loc[changed, "category"]
+            for txn_id, category in zip(new.index.tolist(), new.tolist(), strict=True):
+                ledger.set_category(int(txn_id), str(category))
+            st.session_state["category_edits"] = version + 1
+            st.rerun()
     d1, d2, _ = st.columns([1, 1, 4])
     d1.download_button(
         "Download as CSV",
@@ -100,15 +127,24 @@ def show_table(view: pd.DataFrame, file_stem: str) -> None:
     )
 
 
-uncategorized = ledger.uncategorized_count()
-transactions_tab, queue_tab = st.tabs(
-    ["Transactions", f"Review queue ({uncategorized})"]
+date_range = date_range_picker()
+uncategorized = ledger.uncategorized_count(date_range)
+spend_tab, merchants_tab, transactions_tab, queue_tab = st.tabs(
+    ["Spend by category", "Top merchants", "Transactions", f"Review queue ({uncategorized})"]
 )
+with spend_tab:
+    st.caption(
+        "Money out per month. Card credits count against their category;"
+        " checking deposits, Transfer and Not income are left out."
+    )
+    show_table(ledger.spend_by_category(date_range), "spend-by-category")
+with merchants_tab:
+    show_table(ledger.top_merchants(date_range), "top-merchants")
 with transactions_tab:
-    show_table(ledger.transactions(), "transactions")
+    show_table(ledger.transactions(date_range), "transactions", editable=True)
 with queue_tab:
     st.metric("Uncategorized transactions", uncategorized)
     if uncategorized:
-        show_table(ledger.review_queue(), "review-queue")
+        show_table(ledger.review_queue(date_range), "review-queue", editable=True)
     else:
-        st.success("Every transaction has a category.")
+        st.success("Every transaction in this range has a category.")
