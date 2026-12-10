@@ -6,6 +6,9 @@
 # rules: category -> merchant names. A name matches whole words in the
 #   cleaned-up merchant (AMAZON matches "AMAZON MKTPL"). When several match,
 #   the longest name wins (AMAZON PRIME beats AMAZON).
+# not_income: groups whose transactions are never income or spend, marked in
+#   the database so the mark survives a rename. It covers the group's
+#   subcategories. A deposit moved into one leaves income.
 
 categories:
   Food: [Groceries, Dining, Coffee]
@@ -26,6 +29,8 @@ categories:
   Income: [Salary, Business, Interest]
   Not income: [Reimbursement, Tax Refund, Refund]
   Transfer: []
+
+not_income: [Not income]
 
 rules:
   Food › Groceries:

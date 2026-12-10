@@ -4,7 +4,7 @@ No database here: `Ledger` stores what this module produces."""
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -50,11 +50,14 @@ def clean_merchant(description: str) -> str:
 class Starter:
     categories: list[tuple[str, str | None]]  # (group, name); name None for the group itself
     rules: list[tuple[str, str]]  # (pattern, category path such as "Food › Groceries")
+    # Groups whose transactions are never income or spend ("Not income").
+    not_income_groups: list[str] = field(default_factory=list)
 
 
 def load_starter(path: Path) -> Starter:
-    """Read the starter categories and rules. Every rule must name a listed
-    category. Raises `ValueError` describing the problem."""
+    """Read the starter categories, rules and "Not income" groups. Every rule
+    must name a listed category, and every "Not income" entry a listed group.
+    Raises `ValueError` describing the problem."""
     raw: Any = yaml.safe_load(path.read_text())
     if not isinstance(raw, dict):
         raise ValueError(f"{path}: expected 'categories' and 'rules'")
@@ -68,7 +71,12 @@ def load_starter(path: Path) -> Starter:
         if path_text not in paths:
             raise ValueError(f"{path}: rule category {path_text!r} is not in 'categories'")
         rules.extend((str(p).upper().strip(), str(path_text)) for p in patterns)
-    return Starter(categories, rules)
+    groups = {g for g, n in categories if n is None}
+    not_income = [str(g) for g in raw.get("not_income") or []]
+    for group in not_income:
+        if group not in groups:
+            raise ValueError(f"{path}: not_income group {group!r} is not a group in 'categories'")
+    return Starter(categories, rules, not_income)
 
 
 def category_path(group: str, name: str | None) -> str:

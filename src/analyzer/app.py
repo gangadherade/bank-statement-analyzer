@@ -129,8 +129,14 @@ def show_table(view: pd.DataFrame, file_stem: str, editable: bool = False) -> No
 
 date_range = date_range_picker()
 uncategorized = ledger.uncategorized_count(date_range)
-spend_tab, merchants_tab, transactions_tab, queue_tab = st.tabs(
-    ["Spend by category", "Top merchants", "Transactions", f"Review queue ({uncategorized})"]
+spend_tab, merchants_tab, income_tab, transactions_tab, queue_tab = st.tabs(
+    [
+        "Spend by category",
+        "Top merchants",
+        "Income vs expense",
+        "Transactions",
+        f"Review queue ({uncategorized})",
+    ]
 )
 with spend_tab:
     st.caption(
@@ -140,6 +146,18 @@ with spend_tab:
     show_table(ledger.spend_by_category(date_range), "spend-by-category")
 with merchants_tab:
     show_table(ledger.top_merchants(date_range), "top-merchants")
+with income_tab:
+    st.caption(
+        "Income is deposits into checking accounts, except Not income and Transfer;"
+        " card credits are never income. Expense is the Spend by category total."
+    )
+    income_vs_expense = ledger.income_vs_expense(date_range)
+    totals = income_vs_expense.iloc[-1]
+    m1, m2, m3, _ = st.columns([1, 1, 1, 3])
+    m1.metric("Income", f"{totals['income']:,.2f}")
+    m2.metric("Expense", f"{totals['expense']:,.2f}")
+    m3.metric("Net", f"{totals['net']:,.2f}")
+    show_table(income_vs_expense, "income-vs-expense")
 with transactions_tab:
     show_table(ledger.transactions(date_range), "transactions", editable=True)
 with queue_tab:

@@ -60,6 +60,9 @@ CREATE TABLE IF NOT EXISTS categories (
     id        INTEGER PRIMARY KEY,
     parent_id INTEGER REFERENCES categories(id),  -- NULL for a top-level group
     name      TEXT NOT NULL,
+    -- 1 on a group whose transactions are never income or spend ("Not income");
+    -- it covers the group's subcategories. Read from the group, never by name.
+    not_income INTEGER NOT NULL DEFAULT 0 CHECK (not_income IN (0, 1)),
     UNIQUE (parent_id, name)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS categories_top_level_name
@@ -85,9 +88,18 @@ ADDED_COLUMNS = {
     "category_id": "ALTER TABLE transactions ADD COLUMN category_id INTEGER"
     " REFERENCES categories(id)",
 }
+# The "Not income" marker, which a database from before ticket 09 is missing.
+NOT_INCOME_COLUMN = (
+    "ALTER TABLE categories ADD COLUMN not_income INTEGER NOT NULL DEFAULT 0"
+    " CHECK (not_income IN (0, 1))"
+)
+# The starter group an upgraded database marks, by name, once.
+NOT_INCOME_GROUP = "Not income"
 
 TRANSACTION_COLUMNS = ["date", "account", "merchant", "category", "description", "amount"]
 TOP_MERCHANT_COLUMNS = ["rank", "merchant", "transactions", "spend"]
+INCOME_VS_EXPENSE_COLUMNS = ["month", "income", "expense", "net"]
+TOTAL_ROW = "Total"
 
 _CATEGORY_PATH_SQL = (
     "CASE WHEN c.id IS NULL THEN ?"
@@ -96,26 +108,39 @@ _CATEGORY_PATH_SQL = (
 )
 
 
-# Category groups whose transactions are never spend (see `_SPEND_SQL`). Matched
-# by name for now; ticket 09 marks "Not income" in SQLite.
-NOT_SPEND_GROUPS = ("Transfer", "Not income")
+# The category group whose transactions are never spend or income (see
+# `_COUNTED_SQL`). Matched by name until ticket 11 settles Transfer semantics.
+TRANSFER_GROUP = "Transfer"
+
+# Transactions that count towards spend and income: not in a group marked
+# "Not income" (`categories.not_income`, read from the group so it covers its
+# subcategories and survives a rename) and not in the Transfer group. Takes
+# `TRANSFER_GROUP` as its one parameter.
+_COUNTED_SQL = (
+    "COALESCE(p.not_income, c.not_income, 0) = 0"
+    " AND COALESCE(p.name, c.name, '') <> ?"
+)
 
 # What counts as spend, in one place so income (09) and transfer detection
 # (10) can extend it. Spend is money out as a positive number:
 # - Card accounts: every transaction. Purchases are spend; credits (returns,
 #   merchant refunds, cashback) are negative spend in the category their
 #   merchant matched, so a purchase and its return net to zero.
-# - Checking accounts: outflows only. Deposits are income (09), never
-#   negative spend.
-# - Never the Transfer category or the "Not income" group, either direction:
+# - Checking accounts: outflows only. Deposits are income (`_INCOME_SQL`),
+#   never negative spend.
+# - Never the Transfer category or a "Not income" group, either direction:
 #   transfers are neither income nor expense, and a "Not income" deposit
 #   (reimbursement, tax refund, refund) has no spending category to credit.
 # - Card payoffs from checking are Uncategorized spend until ticket 10 pairs
 #   them; the card side's payment credit is then negative Uncategorized spend.
-_SPEND_SQL = (
-    "(a.type = 'credit_card' OR t.amount_cents < 0)"
-    f" AND COALESCE(p.name, c.name, '') NOT IN ({', '.join('?' for _ in NOT_SPEND_GROUPS)})"
-)
+_SPEND_SQL = f"(a.type = 'credit_card' OR t.amount_cents < 0) AND {_COUNTED_SQL}"
+
+# What counts as income: any deposit (positive amount) into a checking
+# account, personal or business, unless it is in a "Not income" group or
+# Transfer. Card credits are never income; they are negative spend. Until
+# ticket 10 pairs transfers, a move between the owner's own checking
+# accounts is income on the receiving side.
+_INCOME_SQL = f"a.type = 'checking' AND t.amount_cents > 0 AND {_COUNTED_SQL}"
 _TRANSACTION_JOINS = (
     " FROM transactions t"
     " JOIN accounts a ON a.subfolder = t.account"
@@ -382,6 +407,46 @@ class Ledger:
             columns=TOP_MERCHANT_COLUMNS,
         )
 
+    def income_vs_expense(self, date_range: DateRange | None = None) -> pd.DataFrame:
+        """Income (see `_INCOME_SQL`), expense and net per month in
+        `date_range` (default all), oldest first, then a `Total` row for the
+        whole range. Columns: month (`YYYY-MM`, or `Total`), income, expense,
+        net, in dollars. Expense is spend (see `_SPEND_SQL`), so it equals the
+        spend by category total for the same range. Every month the range
+        spans has a row (for open ends, the months with income or spend)."""
+        income_rows = self._income_rows(date_range)
+        spend_rows = self._spend_rows(date_range)
+        dates = [d for d, _ in income_rows] + [d for d, _, _, _ in spend_rows]
+        start = date_range.start if date_range and date_range.start else None
+        end = date_range.end if date_range and date_range.end else None
+        if dates:
+            start = start or min(dates)
+            end = end or max(dates)
+        months = months_between(start, end) if start and end else []
+        income = dict.fromkeys(months, 0)
+        expense = dict.fromkeys(months, 0)
+        for date, cents in income_rows:
+            income[f"{date:%Y-%m}"] += cents
+        for date, _, _, cents in spend_rows:
+            expense[f"{date:%Y-%m}"] += cents
+        rows = [(m, income[m], expense[m]) for m in months]
+        rows.append((TOTAL_ROW, sum(income.values()), sum(expense.values())))
+        return pd.DataFrame(
+            [(m, i / 100, e / 100, (i - e) / 100) for m, i, e in rows],
+            columns=INCOME_VS_EXPENSE_COLUMNS,
+        )
+
+    def _income_rows(self, date_range: DateRange | None) -> list[tuple[dt.date, int]]:
+        """(date, income in cents) for every income transaction in `date_range`."""
+        in_range, params = _range_sql(date_range)
+        with self._db() as db:
+            rows = db.execute(
+                f"SELECT t.date, t.amount_cents{_TRANSACTION_JOINS}"
+                f" WHERE {_INCOME_SQL} AND {in_range}",
+                (TRANSFER_GROUP, *params),
+            ).fetchall()
+        return [(dt.date.fromisoformat(d), cents) for d, cents in rows]
+
     def _spend_rows(self, date_range: DateRange | None) -> list[tuple[dt.date, str, str, int]]:
         """(date, category path, merchant, spend in cents) for every spend
         transaction in `date_range`."""
@@ -390,7 +455,7 @@ class Ledger:
             rows = db.execute(
                 f"SELECT t.date, {_CATEGORY_PATH_SQL}, t.merchant, -t.amount_cents"
                 f"{_TRANSACTION_JOINS} WHERE {_SPEND_SQL} AND {in_range}",
-                (UNCATEGORIZED, *NOT_SPEND_GROUPS, *params),
+                (UNCATEGORIZED, TRANSFER_GROUP, *params),
             ).fetchall()
         return [(dt.date.fromisoformat(d), cat, merchant, spend) for d, cat, merchant, spend in rows]
 
@@ -501,14 +566,22 @@ class Ledger:
 
     @staticmethod
     def _create_or_upgrade(db: sqlite3.Connection) -> None:
-        """Create the tables, or bring a database from before categories up to
-        date: add the new columns, and fill in merchants once the starter rules
-        are seeded (see `_seed_starter_once`)."""
+        """Create the tables, or bring an older database up to date: add the
+        new columns, and fill in merchants once the starter rules are seeded
+        (see `_seed_starter_once`). A database from before the "Not income"
+        marker gets it on its `Not income` group, matched by name this once."""
         existing = {row[1] for row in db.execute("PRAGMA table_info(transactions)")}
         if existing:
             for column, ddl in ADDED_COLUMNS.items():
                 if column not in existing:
                     db.execute(ddl)
+        category_columns = {row[1] for row in db.execute("PRAGMA table_info(categories)")}
+        if category_columns and "not_income" not in category_columns:
+            db.execute(NOT_INCOME_COLUMN)
+            db.execute(
+                "UPDATE categories SET not_income = 1 WHERE parent_id IS NULL AND name = ?",
+                (NOT_INCOME_GROUP,),
+            )
         db.executescript(SCHEMA)
 
     @staticmethod
@@ -528,6 +601,10 @@ class Ledger:
             )
             assert cur.lastrowid is not None
             ids[category_path(group, name)] = cur.lastrowid
+        db.executemany(
+            "UPDATE categories SET not_income = 1 WHERE id = ?",
+            [(ids[group],) for group in starter.not_income_groups],
+        )
         db.executemany(
             "INSERT INTO rules (pattern, category_id, source) VALUES (?, ?, 'starter')",
             [(pattern, ids[path_text]) for pattern, path_text in starter.rules],
