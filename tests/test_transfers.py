@@ -132,12 +132,23 @@ def test_late_payment_fee_wording_is_not_payment_wording(ws: Workspace) -> None:
     assert pairs(ledger) == []
 
 
-def test_loan_payment_to_acct_never_pairs_as_a_payoff(ws: Workspace) -> None:
-    # Even with payment wording on the card side.
+def test_card_payment_to_acct_pairs_through_the_card_wording(ws: Workspace) -> None:
+    # BoA sometimes writes a card payment as "to ACCT#" instead of "to CRD".
     ledger = payoff(
         ws,
         "Online Scheduled Payment to ACCT# 1234 Confirmation# 999",
         "ONLINE SCHEDULED PAYMENT FROM CHK 1234",
+    )
+
+    assert len(pairs(ledger)) == 1
+
+
+def test_payment_to_acct_is_not_payment_wording_by_itself(ws: Workspace) -> None:
+    # A loan payment and a same-size merchant refund on a card never pair.
+    ledger = payoff(
+        ws,
+        "Online Scheduled Payment to ACCT# 6789 Confirmation# 999",
+        "AMAZON.COM REFUND",
     )
 
     assert pairs(ledger) == []

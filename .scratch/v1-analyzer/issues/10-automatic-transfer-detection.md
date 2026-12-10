@@ -57,3 +57,9 @@
   - Amounts must match exactly. A partial payment, or a payoff split into two payments, doesn't pair.
   - An account removed from config.yaml stops taking part in new pairs, but its existing pairs stay.
   - The 5-day window is on posted dates as imported.
+
+**2026-12-10 (owner decision, recorded by agent):** The 2026-12-09 rule that `Online Scheduled Payment to ACCT# ####` is never a payoff is reversed. The real data showed the owner pays both BoA cards that way as well as a loan: every ACCT# payment to a card's last four matched that card's `PAYMENT FROM CHK` credit, same amount and same day, and the loan's never matched anything.
+- The `never_checking` veto is removed.
+- ACCT# wording is still not payoff wording on its own, so an ACCT# payment pairs only through the card's payment credit.
+- Loan payments have no such credit and stay as expense, and a merchant refund can't pair with one.
+- Real data: 27 pairs (23 card payoffs, 4 own-account moves). Every card payment credit is now paired, and the loan payments stay unpaired.

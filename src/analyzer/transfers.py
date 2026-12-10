@@ -35,14 +35,15 @@ MAX_DAYS = 5  # inclusive: 5 days apart pairs, 6 doesn't
 class PayoffWording:
     """Description patterns that mark a card payoff, matched case-insensitively
     against the description with its whitespace collapsed. Add another bank's
-    wording (Citi, ticket 13) to these tuples."""
+    wording (Citi, ticket 13) to these tuples.
+
+    BoA's `Online Scheduled Payment to ACCT# ####` is deliberately in neither
+    tuple: the owner pays both cards and a loan that way. A payment to a card
+    pairs through the card's own `PAYMENT FROM CHK` credit; a loan payment has
+    no matching card credit, so it stays expense (owner decision, 2026-12-10)."""
 
     checking: tuple[re.Pattern[str], ...]  # the money-out side
     card: tuple[re.Pattern[str], ...]  # the credit on the card
-    # A checking outflow matching one of these is never a payoff, whatever
-    # the card side says: BoA's `Online Scheduled Payment to ACCT# ####` is a
-    # loan or mortgage payment (owner decision, 2026-12-09).
-    never_checking: tuple[re.Pattern[str], ...]
 
 
 def _patterns(*regexes: str) -> tuple[re.Pattern[str], ...]:
@@ -61,7 +62,6 @@ PAYOFF_WORDING = PayoffWording(
         # after PAYMENT), plain "PAYMENT" and "PAYMENT - THANK YOU".
         r"^(ONLINE (SCHEDULED )?)?PAYMENT( FROM CHK\b.*| - THANK YOU)?$",
     ),
-    never_checking=_patterns(r"\bpayment to ACCT#"),
 )
 
 
@@ -71,9 +71,7 @@ def _matches(patterns: tuple[re.Pattern[str], ...], description: str) -> bool:
 
 
 def is_checking_payoff(description: str) -> bool:
-    return _matches(PAYOFF_WORDING.checking, description) and not _matches(
-        PAYOFF_WORDING.never_checking, description
-    )
+    return _matches(PAYOFF_WORDING.checking, description)
 
 
 def is_card_payoff(description: str) -> bool:
@@ -105,11 +103,10 @@ def _kind(out: Candidate, into: Candidate) -> str | None:
         return None
     if into.account_type == CHECKING:
         return OWN_ACCOUNT
-    if into.account_type == CREDIT_CARD and not _matches(
-        PAYOFF_WORDING.never_checking, out.description
+    if into.account_type == CREDIT_CARD and (
+        is_checking_payoff(out.description) or is_card_payoff(into.description)
     ):
-        if is_checking_payoff(out.description) or is_card_payoff(into.description):
-            return PAYOFF
+        return PAYOFF
     return None
 
 
