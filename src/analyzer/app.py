@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+import pandas as pd
 import streamlit as st
 
 from analyzer import ConfigError, ImportReport, Ledger, load_config
@@ -52,21 +53,42 @@ if report is not None:
             for skipped in report.files_skipped:
                 st.write(f"Skipped: `{skipped.path}` ({skipped.reason})")
 
-st.subheader("Transactions")
-view = ledger.transactions()
-st.dataframe(
-    view,
-    hide_index=True,
-    width="stretch",
-    column_config={"amount": st.column_config.NumberColumn(format="%.2f")},
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def show_table(view: pd.DataFrame, file_stem: str) -> None:
+    st.dataframe(
+        view,
+        hide_index=True,
+        width="stretch",
+        column_config={"amount": st.column_config.NumberColumn(format="%.2f")},
+    )
+    d1, d2, _ = st.columns([1, 1, 4])
+    d1.download_button(
+        "Download as CSV",
+        Ledger.to_csv(view),
+        f"{file_stem}.csv",
+        "text/csv",
+        key=f"{file_stem}-csv",
+    )
+    d2.download_button(
+        "Download as Excel",
+        Ledger.to_xlsx(view),
+        f"{file_stem}.xlsx",
+        XLSX_MIME,
+        key=f"{file_stem}-xlsx",
+    )
+
+
+uncategorized = ledger.uncategorized_count()
+transactions_tab, queue_tab = st.tabs(
+    ["Transactions", f"Review queue ({uncategorized})"]
 )
-d1, d2, _ = st.columns([1, 1, 4])
-d1.download_button(
-    "Download as CSV", Ledger.to_csv(view), "transactions.csv", "text/csv"
-)
-d2.download_button(
-    "Download as Excel",
-    Ledger.to_xlsx(view),
-    "transactions.xlsx",
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-)
+with transactions_tab:
+    show_table(ledger.transactions(), "transactions")
+with queue_tab:
+    st.metric("Uncategorized transactions", uncategorized)
+    if uncategorized:
+        show_table(ledger.review_queue(), "review-queue")
+    else:
+        st.success("Every transaction has a category.")

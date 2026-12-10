@@ -14,6 +14,15 @@ from pathlib import Path
 
 import pandas as pd
 
+from .categorize import (
+    STARTER_PATH,
+    UNCATEGORIZED,
+    Rule,
+    category_path,
+    clean_merchant,
+    load_starter,
+    match,
+)
 from .config import Account, Config
 from .parsers import (
     SUPPORTED_SUFFIXES,
@@ -41,11 +50,44 @@ CREATE TABLE IF NOT EXISTS transactions (
     date         TEXT NOT NULL,
     amount_cents INTEGER NOT NULL,
     description  TEXT NOT NULL,
-    source_file  TEXT NOT NULL REFERENCES imported_files(sha256)
+    source_file  TEXT NOT NULL REFERENCES imported_files(sha256),
+    merchant     TEXT NOT NULL DEFAULT '',  -- cleaned-up name from the description
+    category_id  INTEGER REFERENCES categories(id)  -- NULL is Uncategorized
+);
+CREATE TABLE IF NOT EXISTS categories (
+    id        INTEGER PRIMARY KEY,
+    parent_id INTEGER REFERENCES categories(id),  -- NULL for a top-level group
+    name      TEXT NOT NULL,
+    UNIQUE (parent_id, name)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS categories_top_level_name
+    ON categories(name) WHERE parent_id IS NULL;
+CREATE TABLE IF NOT EXISTS rules (
+    id          INTEGER PRIMARY KEY,
+    pattern     TEXT NOT NULL,
+    category_id INTEGER NOT NULL REFERENCES categories(id),
+    source      TEXT NOT NULL CHECK (source IN ('starter', 'learned'))
+);
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
 );
 """
 
-TRANSACTION_COLUMNS = ["date", "account", "description", "amount"]
+# Columns a database from before categories (tickets 01-04) is missing.
+ADDED_COLUMNS = {
+    "merchant": "ALTER TABLE transactions ADD COLUMN merchant TEXT NOT NULL DEFAULT ''",
+    "category_id": "ALTER TABLE transactions ADD COLUMN category_id INTEGER"
+    " REFERENCES categories(id)",
+}
+
+TRANSACTION_COLUMNS = ["date", "account", "merchant", "category", "description", "amount"]
+
+_CATEGORY_PATH_SQL = (
+    "CASE WHEN c.id IS NULL THEN ?"
+    " WHEN p.id IS NULL THEN c.name"
+    " ELSE p.name || ' › ' || c.name END"
+)
 
 
 @dataclass(frozen=True)
@@ -64,12 +106,15 @@ class ImportReport:
 
 
 class Ledger:
-    def __init__(self, config: Config, db_path: Path | str) -> None:
+    def __init__(
+        self, config: Config, db_path: Path | str, starter_path: Path | str = STARTER_PATH
+    ) -> None:
         self._config = config
         self._db_path = Path(db_path)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         with self._db() as db, db:
-            db.executescript(SCHEMA)
+            self._create_or_upgrade(db)
+            self._seed_starter_once(db, Path(starter_path))
             db.executemany(
                 "INSERT INTO accounts (subfolder, name, bank, type) VALUES (?, ?, ?, ?)"
                 " ON CONFLICT(subfolder) DO UPDATE SET"
@@ -159,7 +204,7 @@ class Ledger:
             return
         rows, dropped = self._drop_duplicates(db, account, parsed.rows)
 
-        self._store(db, account, rel, sha, rows)
+        self._store(db, account, rel, sha, rows, self._rules(db))
         known.add(sha)
         report.files_imported.append(rel)
         report.transactions_added += len(rows)
@@ -194,36 +239,89 @@ class Ledger:
 
     @staticmethod
     def _store(
-        db: sqlite3.Connection, account: Account, rel: str, sha: str, rows: list[ParsedRow]
+        db: sqlite3.Connection,
+        account: Account,
+        rel: str,
+        sha: str,
+        rows: list[ParsedRow],
+        rules: list[Rule],
     ) -> None:
         with db:  # one SQLite transaction per file
             db.execute(
                 "INSERT INTO imported_files (sha256, path, imported_at) VALUES (?, ?, ?)",
                 (sha, rel, dt.datetime.now().isoformat(timespec="seconds")),
             )
+            stored = []
+            for r in rows:
+                merchant = clean_merchant(r.description)
+                stored.append(
+                    (
+                        account.subfolder,
+                        r.date.isoformat(),
+                        r.amount_cents,
+                        r.description,
+                        sha,
+                        merchant,
+                        match(merchant, rules),
+                    )
+                )
             db.executemany(
-                "INSERT INTO transactions (account, date, amount_cents, description, source_file)"
-                " VALUES (?, ?, ?, ?, ?)",
-                [
-                    (account.subfolder, r.date.isoformat(), r.amount_cents, r.description, sha)
-                    for r in rows
-                ],
+                "INSERT INTO transactions"
+                " (account, date, amount_cents, description, source_file, merchant, category_id)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                stored,
             )
 
     # ---- queries ------------------------------------------------------------
 
     def transactions(self) -> pd.DataFrame:
-        """All transactions, newest first: date, account, description, amount."""
+        """All transactions, newest first: date, account, merchant, category,
+        description, amount."""
+        return self._transactions_where("1")
+
+    def review_queue(self) -> pd.DataFrame:
+        """Uncategorized transactions, newest first, in the same columns as
+        `transactions()`."""
+        return self._transactions_where("t.category_id IS NULL")
+
+    def uncategorized_count(self) -> int:
+        with self._db() as db:
+            (count,) = db.execute(
+                "SELECT COUNT(*) FROM transactions WHERE category_id IS NULL"
+            ).fetchone()
+        return int(count)
+
+    def categories(self) -> list[str]:
+        """Every category as a path such as `Food › Groceries`, each group
+        followed by its subcategories, in alphabetical order."""
         with self._db() as db:
             rows = db.execute(
-                "SELECT t.date, a.name, t.description, t.amount_cents"
-                " FROM transactions t JOIN accounts a ON a.subfolder = t.account"
-                " ORDER BY t.date DESC, t.id ASC"
+                "SELECT COALESCE(p.name, c.name), CASE WHEN p.id IS NULL THEN NULL ELSE c.name END"
+                " FROM categories c LEFT JOIN categories p ON p.id = c.parent_id"
+            ).fetchall()
+        def order(row: tuple[str, str | None]) -> tuple[str, bool, str]:
+            group, name = row
+            return (group.casefold(), name is not None, (name or "").casefold())
+
+        return [category_path(group, name) for group, name in sorted(rows, key=order)]
+
+    def _transactions_where(self, condition: str) -> pd.DataFrame:
+        with self._db() as db:
+            rows = db.execute(
+                f"SELECT t.date, a.name, t.merchant, {_CATEGORY_PATH_SQL},"
+                " t.description, t.amount_cents"
+                " FROM transactions t"
+                " JOIN accounts a ON a.subfolder = t.account"
+                " LEFT JOIN categories c ON c.id = t.category_id"
+                " LEFT JOIN categories p ON p.id = c.parent_id"
+                f" WHERE {condition}"
+                " ORDER BY t.date DESC, t.id ASC",
+                (UNCATEGORIZED,),
             ).fetchall()
         return pd.DataFrame(
             [
-                (dt.date.fromisoformat(d), acct, desc, cents / 100)
-                for d, acct, desc, cents in rows
+                (dt.date.fromisoformat(d), acct, merchant, category, desc, cents / 100)
+                for d, acct, merchant, category, desc, cents in rows
             ],
             columns=TRANSACTION_COLUMNS,
         )
@@ -241,6 +339,67 @@ class Ledger:
         return buf.getvalue()
 
     # ---- internals ----------------------------------------------------------
+
+    @staticmethod
+    def _create_or_upgrade(db: sqlite3.Connection) -> None:
+        """Create the tables, or bring a database from before categories up to
+        date: add the new columns, and fill in merchants once the starter rules
+        are seeded (see `_seed_starter_once`)."""
+        existing = {row[1] for row in db.execute("PRAGMA table_info(transactions)")}
+        if existing:
+            for column, ddl in ADDED_COLUMNS.items():
+                if column not in existing:
+                    db.execute(ddl)
+        db.executescript(SCHEMA)
+
+    @staticmethod
+    def _seed_starter_once(db: sqlite3.Connection, path: Path) -> None:
+        """Copy the starter categories and rules in on first run only, so later
+        runs never undo the owner's edits or deletions. Transactions stored
+        before categories existed are categorized here, once."""
+        if db.execute("SELECT 1 FROM meta WHERE key = 'starter_seeded'").fetchone():
+            return
+        starter = load_starter(path)
+        ids: dict[str, int] = {}
+        for group, name in starter.categories:
+            parent = None if name is None else ids[category_path(group, None)]
+            cur = db.execute(
+                "INSERT INTO categories (parent_id, name) VALUES (?, ?)",
+                (parent, group if name is None else name),
+            )
+            assert cur.lastrowid is not None
+            ids[category_path(group, name)] = cur.lastrowid
+        db.executemany(
+            "INSERT INTO rules (pattern, category_id, source) VALUES (?, ?, 'starter')",
+            [(pattern, ids[path_text]) for pattern, path_text in starter.rules],
+        )
+        db.execute(
+            "INSERT INTO meta (key, value) VALUES ('starter_seeded', ?)",
+            (dt.datetime.now().isoformat(timespec="seconds"),),
+        )
+
+        rules = Ledger._rules(db)
+        pending = db.execute(
+            "SELECT id, description FROM transactions WHERE merchant = ''"
+        ).fetchall()
+        updates = []
+        for txn_id, description in pending:
+            merchant = clean_merchant(description)
+            updates.append((merchant, match(merchant, rules), txn_id))
+        db.executemany(
+            "UPDATE transactions SET merchant = ?, category_id = ? WHERE id = ?", updates
+        )
+
+    @staticmethod
+    def _rules(db: sqlite3.Connection) -> list[Rule]:
+        """Rules in priority order: learned before starter, then oldest first."""
+        return [
+            Rule(pattern, category_id)
+            for pattern, category_id in db.execute(
+                "SELECT pattern, category_id FROM rules"
+                " ORDER BY source = 'starter', id"
+            )
+        ]
 
     @contextmanager
     def _db(self) -> Iterator[sqlite3.Connection]:

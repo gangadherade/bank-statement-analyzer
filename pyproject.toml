@@ -28,3 +28,6 @@ pythonpath = ["src"]
 python_version = "3.12"
 mypy_path = "src"
 strict = true
+
+[tool.setuptools.package-data]
+analyzer = ["starter_rules.yaml"]

@@ -1,0 +1,97 @@
+"""Merchant clean-up, the starter category list and rules, and rule matching.
+No database here: `Ledger` stores what this module produces."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+STARTER_PATH = Path(__file__).with_name("starter_rules.yaml")
+SEPARATOR = " › "  # between a category's group and its name
+UNCATEGORIZED = "Uncategorized"
+
+# Card processors that put their own tag in front of the merchant's name.
+_PROCESSOR_PREFIX = re.compile(r"^(?:TST|SQ|WWP|PP|PY|SP|DD|BT|IC|CKO|PAYPAL)\s?\*\s*")
+# Everything from here on is detail, not the merchant: reference numbers,
+# store numbers, Zelle memos and confirmation codes, ACH fields.
+_CUT_AT = re.compile(r"\s+DES:|\*|#|\s+FOR\s+\"|;|\s+CONF(?:IRMATION)?\b|\s+-\s+")
+_US_STATES = frozenset(
+    "AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE"
+    " NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY".split()
+)
+
+
+def clean_merchant(description: str) -> str:
+    """The merchant's name from a bank description, in upper case, for example
+    `STARBUCKS #1234 SEATTLE WA` -> `STARBUCKS`."""
+    text = " ".join(description.upper().split())
+    text = _PROCESSOR_PREFIX.sub("", text)
+    text = _CUT_AT.split(text, maxsplit=1)[0]
+    words = text.split()
+    if len(words) > 1 and words[0].isdigit():  # a leading store number: "1001 GREAT CLIPS"
+        words = words[1:]
+    # Store numbers, dates and phone numbers: drop from the first word with a
+    # digit, but never the first word itself ("7-ELEVEN", "3M").
+    for i, word in enumerate(words[1:], start=1):
+        if any(ch.isdigit() for ch in word):
+            words = words[:i]
+            break
+    if len(words) > 1 and words[-1] in _US_STATES:
+        words = words[:-1]
+    cleaned = " ".join(words).strip(" -,.")
+    return cleaned or " ".join(description.upper().split())
+
+
+@dataclass(frozen=True)
+class Starter:
+    categories: list[tuple[str, str | None]]  # (group, name); name None for the group itself
+    rules: list[tuple[str, str]]  # (pattern, category path such as "Food › Groceries")
+
+
+def load_starter(path: Path) -> Starter:
+    """Read the starter categories and rules. Every rule must name a listed
+    category. Raises `ValueError` describing the problem."""
+    raw: Any = yaml.safe_load(path.read_text())
+    if not isinstance(raw, dict):
+        raise ValueError(f"{path}: expected 'categories' and 'rules'")
+    categories: list[tuple[str, str | None]] = []
+    for group, names in (raw.get("categories") or {}).items():
+        categories.append((str(group), None))
+        categories.extend((str(group), str(name)) for name in names or [])
+    paths = {category_path(g, n) for g, n in categories}
+    rules: list[tuple[str, str]] = []
+    for path_text, patterns in (raw.get("rules") or {}).items():
+        if path_text not in paths:
+            raise ValueError(f"{path}: rule category {path_text!r} is not in 'categories'")
+        rules.extend((str(p).upper().strip(), str(path_text)) for p in patterns)
+    return Starter(categories, rules)
+
+
+def category_path(group: str, name: str | None) -> str:
+    return group if name is None else f"{group}{SEPARATOR}{name}"
+
+
+@dataclass(frozen=True)
+class Rule:
+    pattern: str  # matched as whole words in the cleaned-up merchant name
+    category_id: int
+
+
+def match(merchant: str, rules: list[Rule]) -> int | None:
+    """The category of the most specific (longest) rule that matches, or None
+    for Uncategorized. Rules must be given in priority order for ties."""
+    best: Rule | None = None
+    for rule in rules:
+        if _matches(rule.pattern, merchant) and (
+            best is None or len(rule.pattern) > len(best.pattern)
+        ):
+            best = rule
+    return best.category_id if best else None
+
+
+def _matches(pattern: str, merchant: str) -> bool:
+    return re.search(rf"(?<![A-Z0-9]){re.escape(pattern)}(?![A-Z0-9])", merchant) is not None

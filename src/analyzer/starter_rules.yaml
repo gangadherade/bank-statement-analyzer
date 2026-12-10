@@ -1,0 +1,214 @@
+# Starter categories and rules. Copied into the database on first run only;
+# after that, categories and rules are edited in the app, not here.
+#
+# categories: each group, with its subcategories. A transaction can be in a
+#   group itself (for example Subscriptions) or in one of its subcategories.
+# rules: category -> merchant names. A name matches whole words in the
+#   cleaned-up merchant (AMAZON matches "AMAZON MKTPL"). When several match,
+#   the longest name wins (AMAZON PRIME beats AMAZON).
+
+categories:
+  Food: [Groceries, Dining, Coffee]
+  Shopping: [Online, Clothing, Home, Electronics]
+  Transport: [Fuel, Rideshare, Parking & Tolls, Auto Service]
+  Housing: [Rent & Mortgage, HOA]
+  Bills: [Utilities, Phone & Internet]
+  Insurance: [Auto, Life, Health]
+  Subscriptions: []
+  Health: [Medical, Pharmacy, Dental]
+  Kids: [Childcare, School, Activities]
+  Personal Care: []
+  Entertainment: []
+  Travel: [Airfare, Lodging]
+  Gifts & Donations: []
+  Taxes: []
+  Fees: []
+  Income: [Salary, Business, Interest]
+  Not income: [Reimbursement, Tax Refund, Refund]
+  Transfer: []
+
+rules:
+  Food › Groceries:
+    - WHOLE FOODS
+    - WHOLEFDS
+    - TRADER JOE'S
+    - TRADER JOES
+    - KROGER
+    - PUBLIX
+    - SAFEWAY
+    - ALDI
+    - LIDL
+    - FOOD LION
+    - HARRIS TEETER
+    - WEGMANS
+    - SPROUTS
+    - H-E-B
+    - INSTACART
+  Food › Dining:
+    - MCDONALD
+    - MCDONALDS
+    - CHICK-FIL-A
+    - SUBWAY
+    - TACO BELL
+    - CHIPOTLE
+    - PANERA
+    - WENDY'S
+    - WENDYS
+    - BURGER KING
+    - DOMINO'S
+    - DOMINOS
+    - PAPA JOHN
+    - PIZZA HUT
+    - FIVE GUYS
+    - CHILI'S
+    - OLIVE GARDEN
+    - CINNABON
+    - DOORDASH
+    - UBER EATS
+    - GRUBHUB
+  Food › Coffee:
+    - STARBUCKS
+    - DUNKIN
+    - DUTCH BROS
+    - PEET'S
+  Shopping:
+    - WAL-MART
+    - WALMART
+    - TARGET
+    - COSTCO
+    - SAM'S CLUB
+    - DOLLAR TREE
+    - DOLLAR GENERAL
+    - MICHAELS
+    - HOBBY LOBBY
+    - OFFICE DEPOT
+    - OFFICEMAX
+    - STAPLES
+  Shopping › Online:
+    - AMAZON
+    - AMZN
+    - EBAY
+    - ETSY
+  Shopping › Clothing:
+    - TJ MAXX
+    - MARSHALLS
+    - ROSS STORES
+    - OLD NAVY
+    - GAP
+    - KOHL'S
+    - KOHLS
+    - NIKE
+    - NIKEPOS_US
+    - FOOT LOCKER
+    - VICTORIAS SECRET
+    - VICTORIA'S SECRET
+    - MACY'S
+    - MACYS
+    - PACSUN
+    - AERIE
+    - AMERICAN EAGLE
+    - NORDSTROM
+  Shopping › Home:
+    - HOME DEPOT
+    - LOWE'S
+    - LOWES
+    - IKEA
+    - BED BATH
+    - WAYFAIR
+  Shopping › Electronics:
+    - BEST BUY
+    - APPLE STORE
+  Transport › Fuel:
+    - SHELL
+    - EXXON
+    - EXXONMOBIL
+    - MOBIL
+    - CHEVRON
+    - BP
+    - SHEETZ
+    - WAWA
+    - SPEEDWAY
+    - CIRCLE K
+    - SUNOCO
+    - MARATHON
+    - VALERO
+    - QUIKTRIP
+    - COSTCO GAS
+  Transport › Rideshare:
+    - UBER
+    - LYFT
+  Transport › Parking & Tolls:
+    - QUICK PASS
+    - E-ZPASS
+    - SUNPASS
+  Transport › Auto Service:
+    - JIFFY LUBE
+    - VALVOLINE
+    - DISCOUNT TIRE
+  Housing › Rent & Mortgage:
+    - MORTGAGE
+  Bills › Utilities:
+    - DUKE ENERGY
+    - DOMINION ENERGY
+    - ENBRIDGE GAS
+    - PIEDMONT NATURAL GAS
+  Bills › Phone & Internet:
+    - ATT
+    - AT&T
+    - VERIZON
+    - T-MOBILE
+    - SPECTRUM
+    - COMCAST
+    - XFINITY
+    - GOOGLE FI
+  Insurance › Health:
+    - UNITEDHEALTHCARE
+    - MYUHC
+    - AETNA
+    - CIGNA
+  Insurance › Auto:
+    - GEICO
+    - PROGRESSIVE
+    - STATE FARM
+    - ALLSTATE
+  Subscriptions:
+    - NETFLIX
+    - SPOTIFY
+    - HULU
+    - DISNEY PLUS
+    - DISNEYPLUS
+    - HBO MAX
+    - YOUTUBE
+    - AMAZON PRIME
+    - APPLE.COM
+    - AUDIBLE
+    - ZOOM.COM
+  Health › Pharmacy:
+    - CVS
+    - WALGREENS
+    - RITE AID
+  Entertainment:
+    - AMC
+    - REGAL
+    - TICKETMASTER
+    - STEAM
+  Travel › Airfare:
+    - DELTA AIR
+    - AMERICAN AIRLINES
+    - UNITED AIRLINES
+    - SOUTHWEST
+    - JETBLUE
+  Travel › Lodging:
+    - MARRIOTT
+    - HILTON
+    - HYATT
+    - AIRBNB
+    - BEST WESTERN
+    - HOLIDAY INN
+    - HAMPTON INN
+  Personal Care:
+    - GREAT CLIPS
+    - SUPERCUTS
+    - SPORT CLIPS
+  Taxes:
+    - IRS

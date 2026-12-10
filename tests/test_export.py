@@ -29,11 +29,12 @@ def test_csv_export_matches_the_transactions_view(ws: Workspace) -> None:
 
     exported = pd.read_csv(io.BytesIO(Ledger.to_csv(view)))
 
-    assert list(exported.columns) == ["date", "account", "description", "amount"]
+    assert list(exported.columns) == ["date", "account", "merchant", "category", "description", "amount"]
     assert list(exported["date"]) == ["2026-01-05", "2026-01-03"]
     assert list(exported["description"]) == list(view["description"])
     assert list(exported["amount"]) == [-6.45, 2500.00]
     assert list(exported["account"]) == list(view["account"])
+    assert list(exported["category"]) == list(view["category"])
 
 
 def test_xlsx_export_matches_the_transactions_view(ws: Workspace) -> None:
@@ -41,7 +42,17 @@ def test_xlsx_export_matches_the_transactions_view(ws: Workspace) -> None:
 
     exported = pd.read_excel(io.BytesIO(Ledger.to_xlsx(view)), engine="openpyxl")
 
-    assert list(exported.columns) == ["date", "account", "description", "amount"]
+    assert list(exported.columns) == ["date", "account", "merchant", "category", "description", "amount"]
     assert [d.date() for d in pd.to_datetime(exported["date"])] == list(view["date"])
     assert list(exported["description"]) == list(view["description"])
     assert list(exported["amount"]) == [-6.45, 2500.00]
+
+
+def test_review_queue_export_matches_the_queue(ws: Workspace) -> None:
+    _imported(ws)
+    queue = ws.ledger().review_queue()
+
+    exported = pd.read_csv(io.BytesIO(Ledger.to_csv(queue)))
+
+    assert list(exported["merchant"]) == ["PAYROLL ACME CORP"]
+    assert list(exported["category"]) == ["Uncategorized"]
