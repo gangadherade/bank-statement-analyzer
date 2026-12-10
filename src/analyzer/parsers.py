@@ -4,13 +4,22 @@ ledger's sign rule: money out negative, money in positive, in integer cents."""
 
 from __future__ import annotations
 
+import csv
 import datetime as dt
+import io
+import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
+import openpyxl
+from openpyxl.utils.exceptions import InvalidFileException
+
+DATE_FORMAT = "%m/%d/%Y"  # how BoA writes dates; XLSX date cells are rendered the same way
+
 
 class UnrecognizedFormat(Exception):
-    """The file doesn't match any known export format."""
+    """The file can't be read, or doesn't match any known export format."""
 
 
 @dataclass(frozen=True)
@@ -22,33 +31,43 @@ class ParsedRow:
 
 @dataclass(frozen=True)
 class Format:
-    name: str
+    bank: str
+    account_type: str
     header: tuple[str, ...]  # the leading cells of the column header row
     date_col: str
     description_col: str
     amount_col: str
-    negate: bool  # True when the bank signs amounts from the issuer's view
+    issuer_signed: bool  # purchases positive, so amounts must be negated
+
+
+@dataclass(frozen=True)
+class ParsedFile:
+    format: Format
+    rows: list[ParsedRow]
 
 
 FORMATS = (
     Format(
-        "BoA checking",
+        "boa",
+        "checking",
         ("Date", "Description", "Amount", "Running Bal."),
         "Date",
         "Description",
         "Amount",
-        negate=False,
+        issuer_signed=False,
     ),
     Format(
-        "BoA card",
+        "boa",
+        "credit_card",
         ("Posted Date", "Reference Number", "Payee", "Address", "Amount"),
         "Posted Date",
         "Payee",
         "Amount",
-        negate=False,
+        issuer_signed=False,
     ),
-    Format(
-        "BoA business card",
+    Format(  # business card
+        "boa",
+        "credit_card",
         (
             "CardHolder Name",
             "Account/Card Number - last 4 digits",
@@ -61,19 +80,28 @@ FORMATS = (
         "Posting Date",
         "Description",
         "Amount",
-        negate=True,
+        issuer_signed=True,
     ),
 )
 
 
-def parse_table(rows: list[list[str]]) -> list[ParsedRow]:
+def parse_file(suffix: str, content: bytes) -> ParsedFile:
+    """Parse a `.csv` or `.xlsx` export. Raises `UnrecognizedFormat`."""
+    reader = READERS.get(suffix.lower())
+    if reader is None:
+        raise UnrecognizedFormat(f"unsupported file type {suffix!r}")
+    return _parse_table(reader(content))
+
+
+def _parse_table(rows: list[list[str]]) -> ParsedFile:
     """Find the first known header row and parse the rows under it. Rows with
     no amount (BoA's "Beginning balance" line) are not transactions."""
     for header_at, row in enumerate(rows):
         cells = tuple(c.strip() for c in row)
         fmt = next((f for f in FORMATS if cells[: len(f.header)] == f.header), None)
         if fmt is not None:
-            return _parse_rows(fmt, list(cells), rows[header_at + 1 :], header_at + 2)
+            parsed = _parse_rows(fmt, list(cells), rows[header_at + 1 :], header_at + 2)
+            return ParsedFile(fmt, parsed)
     raise UnrecognizedFormat("no known column headers found")
 
 
@@ -99,7 +127,7 @@ def _parse_rows(
             ParsedRow(
                 _date(row[date_i].strip(), line_no),
                 row[desc_i].strip(),
-                -cents if fmt.negate else cents,
+                -cents if fmt.issuer_signed else cents,
             )
         )
     return parsed
@@ -107,7 +135,7 @@ def _parse_rows(
 
 def _date(text: str, line_no: int) -> dt.date:
     try:
-        return dt.datetime.strptime(text, "%m/%d/%Y").date()
+        return dt.datetime.strptime(text, DATE_FORMAT).date()
     except ValueError as exc:
         raise UnrecognizedFormat(f"line {line_no}: bad date {text!r}") from exc
 
@@ -118,3 +146,43 @@ def _cents(amount: str, line_no: int) -> int:
     except InvalidOperation as exc:
         raise UnrecognizedFormat(f"line {line_no}: bad amount {amount!r}") from exc
     return int((value * 100).to_integral_value())
+
+
+# ---- readers: file bytes -> table of text cells ------------------------------
+
+
+def _read_csv(content: bytes) -> list[list[str]]:
+    try:
+        text = content.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise UnrecognizedFormat("not UTF-8 text") from exc
+    return list(csv.reader(io.StringIO(text)))
+
+
+def _read_xlsx(content: bytes) -> list[list[str]]:
+    """The first sheet as text cells, written the way the bank's CSV writes them,
+    so one parser handles both."""
+    try:
+        book = openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+    except (InvalidFileException, zipfile.BadZipFile, KeyError) as exc:
+        raise UnrecognizedFormat("not a readable Excel workbook") from exc
+    try:
+        sheet = book.worksheets[0]
+        return [[_cell_text(v) for v in row] for row in sheet.iter_rows(values_only=True)]
+    finally:
+        book.close()
+
+
+def _cell_text(value: object) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, dt.datetime | dt.date):
+        return value.strftime(DATE_FORMAT)
+    return str(value)
+
+
+READERS: dict[str, Callable[[bytes], list[list[str]]]] = {
+    ".csv": _read_csv,
+    ".xlsx": _read_xlsx,
+}
+SUPPORTED_SUFFIXES = frozenset(READERS)

@@ -110,28 +110,23 @@ def _excel_cell(cell: str) -> object:
 @pytest.fixture
 def ws(tmp_path: Path) -> Workspace:
     statements = tmp_path / "Statements"
-    statements.mkdir()
-    for subfolder in ("boa-checking-personal", "boa-card", "boa-business-card"):
-        (statements / subfolder).mkdir()
+    accounts = {
+        "boa-checking-personal": {
+            "name": "BoA Checking (personal)",
+            "bank": "boa",
+            "type": "checking",
+        },
+        "boa-card": {"name": "BoA Card", "bank": "boa", "type": "credit_card"},
+        "boa-business-card": {
+            "name": "BoA Business Card",
+            "bank": "boa",
+            "type": "credit_card",
+        },
+    }
+    for subfolder in accounts:
+        (statements / subfolder).mkdir(parents=True)
     config_path = tmp_path / "config.yaml"
     config_path.write_text(
-        yaml.safe_dump(
-            {
-                "statements_dir": str(statements),
-                "accounts": {
-                    "boa-checking-personal": {
-                        "name": "BoA Checking (personal)",
-                        "bank": "boa",
-                        "type": "checking",
-                    },
-                    "boa-card": {"name": "BoA Card", "bank": "boa", "type": "credit_card"},
-                    "boa-business-card": {
-                        "name": "BoA Business Card",
-                        "bank": "boa",
-                        "type": "credit_card",
-                    },
-                },
-            }
-        )
+        yaml.safe_dump({"statements_dir": str(statements), "accounts": accounts})
     )
     return Workspace(tmp_path, statements, config_path, tmp_path / "data" / "ledger.db")

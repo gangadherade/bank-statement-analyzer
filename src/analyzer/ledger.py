@@ -2,23 +2,19 @@
 
 from __future__ import annotations
 
-import csv
 import datetime as dt
 import hashlib
 import io
 import sqlite3
-import zipfile
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import openpyxl
 import pandas as pd
-from openpyxl.utils.exceptions import InvalidFileException
 
 from .config import Account, Config
-from .parsers import ParsedRow, UnrecognizedFormat, parse_table
+from .parsers import SUPPORTED_SUFFIXES, ParsedRow, UnrecognizedFormat, parse_file
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
@@ -120,8 +116,7 @@ class Ledger:
             if warn:
                 report.warnings.append(f"{rel}: {reason}")
 
-        reader = READERS.get(path.suffix.lower())
-        if reader is None:
+        if path.suffix.lower() not in SUPPORTED_SUFFIXES:
             skip("unsupported file type (only .csv and .xlsx are imported)", warn=True)
             return
         content = path.read_bytes()
@@ -130,10 +125,19 @@ class Ledger:
             skip("already imported", warn=False)
             return
         try:
-            rows = parse_table(reader(content))
-        except (UnrecognizedFormat, UnicodeDecodeError, InvalidFileException, zipfile.BadZipFile) as exc:
+            parsed = parse_file(path.suffix, content)
+        except UnrecognizedFormat as exc:
             skip(f"unrecognized format ({exc})", warn=True)
             return
+        fmt = parsed.format
+        if (fmt.bank, fmt.account_type) != (account.bank, account.type):
+            skip(
+                f"looks like a {fmt.bank} {fmt.account_type} export, but folder"
+                f" '{account.subfolder}' is configured as {account.bank} {account.type}",
+                warn=True,
+            )
+            return
+        rows = parsed.rows
 
         self._store(db, account, rel, sha, rows)
         known.add(sha)
@@ -196,28 +200,3 @@ class Ledger:
             db.execute("PRAGMA foreign_keys = ON")
             yield db
 
-
-def _read_csv(content: bytes) -> list[list[str]]:
-    return list(csv.reader(io.StringIO(content.decode("utf-8-sig"))))
-
-
-def _read_xlsx(content: bytes) -> list[list[str]]:
-    """The first sheet as text cells, written the way the bank's CSV writes them,
-    so one parser handles both."""
-    book = openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=True)
-    try:
-        sheet = book.worksheets[0]
-        return [[_cell_text(v) for v in row] for row in sheet.iter_rows(values_only=True)]
-    finally:
-        book.close()
-
-
-def _cell_text(value: object) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, dt.datetime | dt.date):
-        return value.strftime("%m/%d/%Y")
-    return str(value)
-
-
-READERS = {".csv": _read_csv, ".xlsx": _read_xlsx}

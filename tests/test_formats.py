@@ -101,3 +101,18 @@ def test_damaged_xlsx_is_skipped_with_a_warning(ws: Workspace) -> None:
     assert report.files_imported == ["boa-card/jan.csv"]
     assert [s.path for s in report.files_skipped] == ["boa-card/broken.xlsx"]
     assert any("broken.xlsx" in w for w in report.warnings)
+
+
+def test_export_in_the_wrong_account_folder_is_skipped_with_a_warning(ws: Workspace) -> None:
+    ws.add_file(
+        "boa-checking-personal",
+        "card.csv",
+        boa_business_card_csv([("02/03/2026", "OFFICE DEPOT #123", "1234.56")]),
+    )
+
+    report = ws.ledger().rescan()
+
+    assert report.files_imported == []
+    assert report.transactions_added == 0
+    assert [s.path for s in report.files_skipped] == ["boa-checking-personal/card.csv"]
+    assert any("card.csv" in w and "credit_card" in w for w in report.warnings)
