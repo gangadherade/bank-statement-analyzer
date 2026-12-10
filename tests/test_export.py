@@ -29,6 +29,8 @@ def test_csv_export_matches_the_transactions_view(ws: Workspace) -> None:
 
     exported = pd.read_csv(io.BytesIO(Ledger.to_csv(view)))
 
+    # The transaction id is the view's index, for inline editing; it isn't exported.
+    assert view.index.name == "id"
     assert list(exported.columns) == ["date", "account", "merchant", "category", "description", "amount"]
     assert list(exported["date"]) == ["2026-01-05", "2026-01-03"]
     assert list(exported["description"]) == list(view["description"])

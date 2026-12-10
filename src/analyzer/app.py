@@ -12,6 +12,7 @@ import pandas as pd
 import streamlit as st
 
 from analyzer import ConfigError, ImportReport, Ledger, load_config
+from analyzer.categorize import UNCATEGORIZED
 
 REPO = Path(__file__).resolve().parents[2]
 CONFIG_PATH = Path(os.environ.get("ANALYZER_CONFIG", REPO / "config.yaml"))
@@ -57,12 +58,31 @@ XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 def show_table(view: pd.DataFrame, file_stem: str) -> None:
-    st.dataframe(
+    """The view with an editable category column, and download buttons. A
+    category edit is saved through `Ledger.set_category`, then the page reruns."""
+    # A fresh editor key after each save, so Streamlit doesn't replay the old
+    # edit onto whichever row now sits in that position.
+    version = st.session_state.get("category_edits", 0)
+    edited = st.data_editor(
         view,
         hide_index=True,
         width="stretch",
-        column_config={"amount": st.column_config.NumberColumn(format="%.2f")},
+        disabled=[c for c in view.columns if c != "category"],
+        column_config={
+            "amount": st.column_config.NumberColumn(format="%.2f"),
+            "category": st.column_config.SelectboxColumn(
+                options=[UNCATEGORIZED, *ledger.categories()], required=True
+            ),
+        },
+        key=f"{file_stem}-editor-{version}",
     )
+    changed = edited["category"] != view["category"]
+    if changed.any():
+        new = edited.loc[changed, "category"]
+        for txn_id, category in zip(new.index.tolist(), new.tolist(), strict=True):
+            ledger.set_category(int(txn_id), str(category))
+        st.session_state["category_edits"] = version + 1
+        st.rerun()
     d1, d2, _ = st.columns([1, 1, 4])
     d1.download_button(
         "Download as CSV",
