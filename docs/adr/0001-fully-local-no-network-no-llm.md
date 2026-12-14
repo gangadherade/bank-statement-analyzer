@@ -1,0 +1,3 @@
+# Fully local: no network calls, no LLM, localhost only
+
+The app holds every transaction the owner has, so nothing may leave the machine. It makes no network calls, uses no cloud service and no LLM (local or cloud), and the Streamlit server binds to `localhost` only. This rules out the obvious shortcuts for categorization (an LLM or a merchant-lookup API). Categorization is therefore deterministic: merchant clean-up plus starter and learned rules, with the review queue for whatever they miss. Personal data (`config.yaml`, `data/`) is git-ignored, and test fixtures use invented statement lines only.

@@ -1,0 +1,3 @@
+# Starter rules and categories are seeded once; SQLite is then the source of truth
+
+On the first run the categories and starter rules in `starter_rules.yaml` (including which groups carry the Not income and Transfer markers) are copied into SQLite, and a `starter_seeded` flag is recorded. After that the YAML is never read again for that database. The owner's renames, edits and deletions on the Settings page are never overwritten on the next start. The trade-off is that new or improved starter rules shipped in a later version don't reach an existing database on their own. Getting them there needs an explicit, versioned upgrade step, as the merchant clean-up version does for stored merchant names.
