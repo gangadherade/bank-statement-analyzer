@@ -121,3 +121,7 @@ The exact vocabulary is in [GLOSSARY.md](GLOSSARY.md). The design decisions behi
 The business logic is behind one class, `Ledger` (`src/analyzer/ledger.py`), and the Streamlit pages only display what it returns. Tests go through `Ledger` with small generated statement files and a temporary database.
 
 Work is tracked as markdown issues in `.scratch/v1-analyzer/issues/`.
+
+## License
+
+[MIT](LICENSE)
